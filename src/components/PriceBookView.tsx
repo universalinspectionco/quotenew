@@ -6,7 +6,7 @@ import type { ChangeEvent, DragEvent, FormEvent } from 'react'
 import {
   Plus, Search, Edit, Trash2, Copy, Download, Upload, Tag, ChevronLeft, ChevronRight,
   RotateCcw, X, Loader2, FileInput, AlertCircle, CheckCircle, Building2, History,
-  Layers, Calculator, GitMerge, ArrowUpDown,
+  Layers, Calculator, GitMerge, ArrowUpDown, Sparkles, AlertTriangle, ChevronDown, ChevronUp,
 } from 'lucide-react'
 import { useStore } from '@/services/store'
 import { formatCurrency, formatDateTime, generateId } from '@/utils/formatters'
@@ -16,23 +16,26 @@ import {
   DEFAULT_CURRENCY,
   DEFAULT_TAX_RATE,
   countDuplicateDrafts,
-  extractRowsFromParsedJson,
   lastRateChange,
   mergePriceBookItems,
-  normalizeImportedRows,
+  normalizeCompanyKey,
+  normalizeImportedRowsWithFlagged,
   priceBookMatchKey,
   priceBookSearchText,
+  resolveCompanySlug,
   toCsv,
 } from '@/utils/pricebook'
 import type {
+  FlaggedPriceBookRow,
   PriceBookImportDraft,
   PriceBookMergeStrategy,
 } from '@/utils/pricebook'
-import { mapFlexiblePriceBookRow, readQuotationImportRows } from '@/utils/quotationImport'
-
-type ElectronApiWithBase64 = NonNullable<Window['electronAPI']> & {
-  readFileBase64?: (path: string) => Promise<string | null>
-}
+import {
+  mapFlexiblePriceBookRow,
+  parseEquipmentWithAI,
+  readPriceBookSource,
+} from '@/utils/quotationImport'
+import type { ImportSource } from '@/utils/quotationImport'
 
 const CATEGORIES = [
   'Valves', 'Fittings', 'Pipes', 'Instruments', 'Electrical', 'Mechanical',
@@ -43,9 +46,6 @@ const SERVICE_FIELDS = ['SDAH Ref', 'Calibration Std', 'Equipment ID', 'Model No
 const ITEMS_PER_PAGE = 15
 
 type SortField = 'description' | 'category' | 'unit' | 'rate' | 'serviceRef'
-type ImportSource =
-  | { kind: 'path'; path: string; name: string }
-  | { kind: 'file'; file: File; name: string }
 type ImportStatus = 'idle' | 'reading' | 'ready' | 'importing' | 'complete' | 'error'
 
 interface PriceBookFormValues {
@@ -62,6 +62,22 @@ interface ImportResult {
   updated: number
   skipped: number
   invalid: number
+  companiesCount?: number
+}
+
+interface EditablePriceBookDraft extends PriceBookImportDraft {
+  previewId: string
+  sourceName: string
+  include: boolean
+}
+
+interface ParsedFileEntry {
+  source: ImportSource
+  rows: Record<string, unknown>[]
+  detectedCompany: string
+  drafts: EditablePriceBookDraft[]
+  flagged: FlaggedPriceBookRow[]
+  invalid: number
 }
 
 const fileNameFromPath = (path: string) => path.split(/[\\/]/).pop() || path
@@ -70,35 +86,6 @@ const getVisiblePages = (current: number, total: number): number[] => {
   if (total <= 7) return Array.from({ length: total }, (_, index) => index + 1)
   const start = Math.max(1, Math.min(current - 3, total - 6))
   return Array.from({ length: 7 }, (_, index) => start + index)
-}
-
-function base64ToBytes(base64: string): Uint8Array {
-  const binary = atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-  return bytes
-}
-
-async function readJsonImportRows(source: ImportSource): Promise<Record<string, unknown>[] | null> {
-  if (!source.name.toLowerCase().endsWith('.json')) return null
-  let content: string
-  if (source.kind === 'file') {
-    content = await source.file.text()
-  } else {
-    const api = window.electronAPI
-    if (!api?.readFile) throw new Error('File reading is not available in this environment')
-    const result = await api.readFile(source.path)
-    if (result === null) throw new Error('Could not read the selected file')
-    content = result
-  }
-  return extractRowsFromParsedJson(JSON.parse(content.replace(/^\uFEFF/, '')))
-}
-
-async function readImportRows(source: ImportSource): Promise<Record<string, unknown>[]> {
-  const jsonRows = await readJsonImportRows(source)
-  if (jsonRows) return jsonRows
-  // CSV/Excel/PDF share the flexible, header-detecting parser used by quotations.
-  return readQuotationImportRows(source)
 }
 
 export function PriceBookView() {
@@ -113,6 +100,7 @@ export function PriceBookView() {
     setPriceBook,
     setActiveCompany,
     addCompany,
+    updateCompany,
     addToast,
   } = useStore()
 
@@ -128,6 +116,7 @@ export function PriceBookView() {
   const [showLookup, setShowLookup] = useState(false)
   const [showImport, setShowImport] = useState(false)
   const [showCompanies, setShowCompanies] = useState(false)
+  const [editCompanyInitialId, setEditCompanyInitialId] = useState<string | null>(null)
 
   const currency = settings.defaults.currency || DEFAULT_CURRENCY
   const defaultTaxRate = Number.isFinite(settings.defaults.taxRate)
@@ -336,10 +325,14 @@ export function PriceBookView() {
   const handleImported = (companyId: string, result: ImportResult) => {
     setActiveCompany(companyId)
     setCurrentPage(1)
+    const companySummary =
+      result.companiesCount && result.companiesCount > 1
+        ? ` across ${result.companiesCount} companies`
+        : ''
     addToast({
       type: 'success',
       title: 'Import Complete',
-      message: `${result.added} added, ${result.updated} updated, ${result.skipped} skipped`,
+      message: `${result.added} added, ${result.updated} updated, ${result.skipped} skipped${companySummary}`,
     })
   }
 
@@ -373,12 +366,16 @@ export function PriceBookView() {
           <motion.button
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.98 }}
-            onClick={() => setShowCompanies(true)}
-            className="glass-hover p-2 rounded-xl text-text-secondary hover:text-text-primary"
-            title="Manage companies"
+            onClick={() => {
+              setEditCompanyInitialId(null)
+              setShowCompanies(true)
+            }}
+            className="glass-hover px-3 py-2 rounded-xl text-sm font-medium text-text-secondary hover:text-text-primary flex items-center gap-1.5"
+            title="Manage & edit companies"
             aria-label="Manage companies"
           >
             <Building2 className="w-4 h-4" />
+            <span>Companies</span>
           </motion.button>
           <motion.button
             whileHover={{ scale: 1.02 }}
@@ -456,18 +453,32 @@ export function PriceBookView() {
               aria-label="Search price book"
             />
           </div>
-          <select
-            value={resolvedCompanyId}
-            onChange={(event) => setActiveCompany(event.target.value)}
-            className="glass-hover px-3 py-2 rounded-xl text-sm focus-ring border border-border-subtle bg-bg-secondary w-full sm:w-56"
-            aria-label="Filter by company"
-          >
-            {companyList.map((company) => (
-              <option key={company.id} value={company.id}>
-                {company.name} ({companyCounts.get(company.id) || 0})
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-1.5 w-full sm:w-auto">
+            <select
+              value={resolvedCompanyId}
+              onChange={(event) => setActiveCompany(event.target.value)}
+              className="glass-hover px-3 py-2 rounded-xl text-sm focus-ring border border-border-subtle bg-bg-secondary w-full sm:w-56"
+              aria-label="Filter by company"
+            >
+              {companyList.map((company) => (
+                <option key={company.id} value={company.id}>
+                  {company.name} ({companyCounts.get(company.id) || 0})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => {
+                setEditCompanyInitialId(resolvedCompanyId)
+                setShowCompanies(true)
+              }}
+              className="glass-hover p-2 rounded-xl border border-border-subtle text-text-secondary hover:text-primary shrink-0"
+              title={`Edit ${activeCompany.name}`}
+              aria-label={`Edit ${activeCompany.name}`}
+            >
+              <Edit className="w-4 h-4" />
+            </button>
+          </div>
           <select
             value={categoryFilter}
             onChange={(event) => setCategoryFilter(event.target.value)}
@@ -785,6 +796,7 @@ export function PriceBookView() {
             defaultCompanyId={resolvedCompanyId}
             defaultTaxRate={defaultTaxRate}
             onClose={() => setShowImport(false)}
+            onAddCompany={(company) => addCompany(company)}
             onApply={(items) => setPriceBook(items)}
             onImported={handleImported}
           />
@@ -797,10 +809,22 @@ export function PriceBookView() {
             companies={companyList}
             companyCounts={companyCounts}
             activeCompanyId={resolvedCompanyId}
+            initialEditCompanyId={editCompanyInitialId}
             currency={currency}
             taxRate={defaultTaxRate}
-            onAdd={(company) => addCompany(company)}
-            onClose={() => setShowCompanies(false)}
+            onAdd={(company) => {
+              addCompany(company)
+              addToast({ type: 'success', title: 'Company Added', message: `${company.name} created` })
+            }}
+            onUpdate={(id, patch) => {
+              updateCompany(id, patch)
+              addToast({ type: 'success', title: 'Company Updated', message: `${patch.name || 'Company'} saved with all linked items` })
+            }}
+            onSelect={(id) => setActiveCompany(id)}
+            onClose={() => {
+              setShowCompanies(false)
+              setEditCompanyInitialId(null)
+            }}
           />
         )}
       </AnimatePresence>
@@ -1219,6 +1243,7 @@ function ImportDialog({
   defaultCompanyId,
   defaultTaxRate,
   onClose,
+  onAddCompany,
   onApply,
   onImported,
 }: {
@@ -1227,48 +1252,247 @@ function ImportDialog({
   defaultCompanyId: string
   defaultTaxRate: number
   onClose: () => void
+  onAddCompany: (company: Company) => void
   onApply: (items: PriceBookItem[]) => void
   onImported: (companyId: string, result: ImportResult) => void
 }) {
   const [sources, setSources] = useState<ImportSource[]>([])
+  const [parsedFiles, setParsedFiles] = useState<ParsedFileEntry[]>([])
   const [warnings, setWarnings] = useState<string[]>([])
-  const [rows, setRows] = useState<Record<string, unknown>[]>([])
   const [status, setStatus] = useState<ImportStatus>('idle')
   const [error, setError] = useState('')
   const [targetCompanyId, setTargetCompanyId] = useState(defaultCompanyId)
+  const [segregateByCompany, setSegregateByCompany] = useState(true)
+  const [companyNameOverrides, setCompanyNameOverrides] = useState<Record<string, string>>({})
   const [strategy, setStrategy] = useState<PriceBookMergeStrategy>('merge')
   const [progress, setProgress] = useState(0)
   const [result, setResult] = useState<ImportResult | null>(null)
+  const [showFlagged, setShowFlagged] = useState(false)
+  const [aiLoading, setAiLoading] = useState(false)
+  const [aiError, setAiError] = useState('')
+  const [usedAI, setUsedAI] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const normalized = useMemo(
-    () => normalizeImportedRows(rows.map(mapFlexiblePriceBookRow), { companyId: targetCompanyId, defaultTaxRate }),
-    [rows, targetCompanyId, defaultTaxRate],
+  const fallbackCompany = useMemo(
+    () => companies.find((company) => company.id === targetCompanyId) ?? companies[0],
+    [companies, targetCompanyId],
   )
-  const drafts = normalized.drafts
-  const duplicateCount = useMemo(() => countDuplicateDrafts(drafts), [drafts])
-  const mergeableCount = useMemo(() => {
-    const keys = new Set(priceBook.map(priceBookMatchKey))
-    return drafts.filter((draft) => keys.has(priceBookMatchKey(draft))).length
-  }, [priceBook, drafts])
+
+  const totalRows = useMemo(
+    () => parsedFiles.reduce((sum, entry) => sum + entry.rows.length, 0),
+    [parsedFiles],
+  )
+  const totalInvalid = useMemo(
+    () => parsedFiles.reduce((sum, entry) => sum + entry.invalid, 0),
+    [parsedFiles],
+  )
+  const allFlagged = useMemo(
+    () =>
+      parsedFiles.flatMap((entry, fileIdx) =>
+        entry.flagged.map((f) => ({ ...f, fileIdx, sourceName: entry.source.name })),
+      ),
+    [parsedFiles],
+  )
+  const allDraftsWithSource = useMemo(
+    () =>
+      parsedFiles.flatMap((entry) =>
+        entry.drafts
+          .filter((draft) => draft.include && draft.description.trim())
+          .map((draft) => ({ draft, sourceName: entry.source.name })),
+      ),
+    [parsedFiles],
+  )
+
+  const companyGroups = useMemo(() => {
+    const existingKeys = new Set(priceBook.map(priceBookMatchKey))
+    if (!segregateByCompany) {
+      const targetName = fallbackCompany?.name || 'Default Company'
+      const drafts = allDraftsWithSource.map((entry) => ({
+        ...entry.draft,
+        companyId: targetCompanyId,
+        companyName: targetName,
+      }))
+      const matchCount = drafts.filter((draft) => existingKeys.has(priceBookMatchKey(draft))).length
+      return [
+        {
+          rawKey: '__single__',
+          detectedName: targetName,
+          targetName,
+          existingCompany: fallbackCompany,
+          fileNames: parsedFiles.map((file) => file.source.name),
+          drafts,
+          matchCount,
+        },
+      ]
+    }
+
+    const grouped = new Map<
+      string,
+      {
+        rawKey: string
+        detectedName: string
+        fileNames: Set<string>
+        drafts: EditablePriceBookDraft[]
+      }
+    >()
+
+    for (const { draft, sourceName } of allDraftsWithSource) {
+      const detectedName = (draft.companyName || '').trim() || fallbackCompany?.name || 'Imported Company'
+      const rawKey = normalizeCompanyKey(detectedName)
+      const current = grouped.get(rawKey)
+      if (current) {
+        current.fileNames.add(sourceName)
+        current.drafts.push(draft)
+      } else {
+        grouped.set(rawKey, {
+          rawKey,
+          detectedName,
+          fileNames: new Set([sourceName]),
+          drafts: [draft],
+        })
+      }
+    }
+
+    return Array.from(grouped.values()).map((group) => {
+      const targetName = (companyNameOverrides[group.rawKey] ?? group.detectedName).trim() || group.detectedName
+      const existingCompany = companies.find(
+        (company) => normalizeCompanyKey(company.name) === normalizeCompanyKey(targetName),
+      )
+      const previewCompanyId = existingCompany?.id || `preview-${resolveCompanySlug(targetName)}`
+      const matchCount = existingCompany
+        ? group.drafts.filter((draft) =>
+            existingKeys.has(priceBookMatchKey({ ...draft, companyId: previewCompanyId })),
+          ).length
+        : 0
+
+      return {
+        rawKey: group.rawKey,
+        detectedName: group.detectedName,
+        targetName,
+        existingCompany,
+        fileNames: Array.from(group.fileNames),
+        drafts: group.drafts,
+        matchCount,
+      }
+    })
+  }, [
+    allDraftsWithSource,
+    companies,
+    companyNameOverrides,
+    fallbackCompany,
+    parsedFiles,
+    priceBook,
+    segregateByCompany,
+    targetCompanyId,
+  ])
+
+  const duplicateCount = useMemo(
+    () =>
+      countDuplicateDrafts(
+        companyGroups.flatMap((group) =>
+          group.drafts.map((draft) => ({
+            ...draft,
+            companyId: group.existingCompany?.id || `new-${resolveCompanySlug(group.targetName)}`,
+          })),
+        ),
+      ),
+    [companyGroups],
+  )
+
+  const totalDraftCount = allDraftsWithSource.length
+  const totalMergeableCount = useMemo(
+    () => companyGroups.reduce((sum, group) => sum + group.matchCount, 0),
+    [companyGroups],
+  )
+
+  const updatePreviewDraft = (previewId: string, patch: Partial<EditablePriceBookDraft>) => {
+    setParsedFiles((prev) =>
+      prev.map((fileEntry) => ({
+        ...fileEntry,
+        drafts: fileEntry.drafts.map((draft) =>
+          draft.previewId === previewId ? { ...draft, ...patch } : draft,
+        ),
+      })),
+    )
+  }
+
+  const recoverFlaggedRow = (fileIdx: number, row: FlaggedPriceBookRow) => {
+    const sourceName = parsedFiles[fileIdx]?.source.name || 'recovered'
+    const fallbackName = parsedFiles[fileIdx]?.detectedCompany || fallbackCompany?.name || ''
+    const nextDraft: EditablePriceBookDraft = {
+      previewId: generateId(),
+      sourceName,
+      include: true,
+      description: row.description,
+      category: row.category || 'Other',
+      unit: row.unit || 'PCS',
+      rate: row.rate || 0,
+      hasFileRate: row.rate > 0,
+      taxRate: row.taxRate || defaultTaxRate,
+      serviceRef: row.serviceRef || '',
+      companyId: targetCompanyId,
+      companyName: row.companyName || fallbackName,
+    }
+    setParsedFiles((prev) =>
+      prev.map((entry, idx) =>
+        idx === fileIdx
+          ? {
+              ...entry,
+              drafts: [...entry.drafts, nextDraft],
+              flagged: entry.flagged.filter((f) => f.rowIndex !== row.rowIndex),
+            }
+          : entry,
+      ),
+    )
+  }
 
   const loadSources = async (nextSources: ImportSource[]) => {
     if (nextSources.length === 0) return
     setSources(nextSources)
-    setRows([])
+    setParsedFiles([])
     setWarnings([])
+    setCompanyNameOverrides({})
     setError('')
+    setAiError('')
+    setUsedAI(false)
+    setShowFlagged(false)
     setResult(null)
     setProgress(0)
     setStatus('reading')
     try {
-      const collected: Record<string, unknown>[] = []
+      const collected: ParsedFileEntry[] = []
       const problems: string[] = []
       for (const file of nextSources) {
         try {
-          const parsed = await readImportRows(file)
-          if (Array.isArray(parsed)) collected.push(...parsed)
-          else problems.push(`${file.name}: no rows found`)
+          const parsed = await readPriceBookSource(file)
+          if (parsed.rows.length === 0) {
+            problems.push(`${file.name}: no rows found`)
+            continue
+          }
+          const mappedRows = parsed.rows.map(mapFlexiblePriceBookRow)
+          const normalized = normalizeImportedRowsWithFlagged(mappedRows, {
+            companyId: targetCompanyId,
+            defaultCompanyName: parsed.detectedCompany,
+            defaultTaxRate,
+            allowMissingRate: true,
+          })
+          if (normalized.drafts.length === 0 && normalized.flagged.length === 0) {
+            problems.push(`${file.name}: no equipment rows found`)
+            continue
+          }
+          collected.push({
+            source: file,
+            rows: parsed.rows,
+            detectedCompany: parsed.detectedCompany,
+            drafts: normalized.drafts.map((d) => ({
+              ...d,
+              previewId: generateId(),
+              sourceName: file.name,
+              include: true,
+            })),
+            flagged: normalized.flagged,
+            invalid: normalized.invalid,
+          })
         } catch (caught) {
           problems.push(`${file.name}: ${caught instanceof Error ? caught.message : 'Could not read file'}`)
         }
@@ -1276,7 +1500,7 @@ function ImportDialog({
       if (collected.length === 0) {
         throw new Error(problems.join(' · ') || 'No data rows were found in the selected files')
       }
-      setRows(collected)
+      setParsedFiles(collected)
       setWarnings(problems)
       setTargetCompanyId((current) =>
         companies.some((company) => company.id === current) ? current : defaultCompanyId,
@@ -1286,6 +1510,61 @@ function ImportDialog({
       console.warn('Price book import preview failed:', caught)
       setError(caught instanceof Error ? caught.message : 'Could not read the selected files')
       setStatus('error')
+    }
+  }
+
+  const handleSmartAIParse = async () => {
+    if (sources.length === 0) return
+    setAiLoading(true)
+    setAiError('')
+    try {
+      const collected: ParsedFileEntry[] = []
+      const problems: string[] = []
+      for (const file of sources) {
+        try {
+          const aiParsed = await parseEquipmentWithAI(file, 'pricebook')
+          collected.push({
+            source: file,
+            rows: aiParsed.items as unknown as Record<string, unknown>[],
+            detectedCompany: aiParsed.detectedCompanyName,
+            drafts: aiParsed.items.map((item) => ({
+              previewId: item.id || generateId(),
+              sourceName: file.name,
+              include: true,
+              description: item.description,
+              category: item.category || 'Other',
+              unit: item.unit || 'PCS',
+              rate: item.rate || 0,
+              hasFileRate: item.hasFileRate,
+              taxRate: item.taxRate ?? defaultTaxRate,
+              serviceRef: [
+                item.sizeInch ? `Size ${item.sizeInch}` : '',
+                item.classRating ? `Class ${item.classRating}` : '',
+                item.serialNo ? `S/N ${item.serialNo}` : '',
+              ]
+                .filter(Boolean)
+                .join(' | '),
+              companyId: targetCompanyId,
+              companyName: item.companyName || aiParsed.detectedCompanyName,
+            })),
+            flagged: [],
+            invalid: 0,
+          })
+        } catch (err) {
+          problems.push(`${file.name}: ${err instanceof Error ? err.message : 'AI parse failed'}`)
+        }
+      }
+      if (collected.length === 0) {
+        throw new Error(problems.join(' · ') || 'AI parsing returned no equipment items')
+      }
+      setParsedFiles(collected)
+      setWarnings(problems)
+      setUsedAI(true)
+      setStatus('ready')
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'AI smart parsing failed')
+    } finally {
+      setAiLoading(false)
     }
   }
 
@@ -1330,35 +1609,84 @@ function ImportDialog({
   }
 
   const handleImport = async () => {
-    if (drafts.length === 0) return
+    if (totalDraftCount === 0) return
     setStatus('importing')
     setProgress(25)
     setError('')
     try {
-      // Yield once so the progress state paints before the synchronous merge.
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
-      setProgress(65)
+      setProgress(55)
+
+      const knownCompanies = new Map<string, Company>()
+      for (const company of companies) {
+        knownCompanies.set(normalizeCompanyKey(company.name), company)
+      }
+      const usedCompanyIds = new Set(companies.map((company) => company.id))
+      const resolvedDrafts: PriceBookImportDraft[] = []
+      const importedCompanyIds: string[] = []
+
+      for (const group of companyGroups) {
+        let resolvedCompanyId = targetCompanyId
+
+        if (segregateByCompany) {
+          const normalizedTarget = normalizeCompanyKey(group.targetName)
+          let company = knownCompanies.get(normalizedTarget)
+          if (!company) {
+            const baseId = `company-${resolveCompanySlug(group.targetName)}`
+            let candidateId = baseId
+            while (usedCompanyIds.has(candidateId)) {
+              candidateId = `${baseId}-${generateId().slice(-4)}`
+            }
+            usedCompanyIds.add(candidateId)
+            company = {
+              id: candidateId,
+              name: group.targetName,
+              currency: DEFAULT_CURRENCY,
+              taxRate: defaultTaxRate,
+            }
+            knownCompanies.set(normalizedTarget, company)
+            onAddCompany(company)
+          }
+          resolvedCompanyId = company.id
+        }
+
+        if (!importedCompanyIds.includes(resolvedCompanyId)) {
+          importedCompanyIds.push(resolvedCompanyId)
+        }
+
+        for (const draft of group.drafts) {
+          resolvedDrafts.push({
+            description: draft.description,
+            category: draft.category,
+            unit: draft.unit,
+            rate: Number(draft.rate) || 0,
+            taxRate: draft.taxRate,
+            serviceRef: draft.serviceRef,
+            companyId: resolvedCompanyId,
+            companyName: group.targetName,
+          })
+        }
+      }
+
+      setProgress(80)
       const merged = mergePriceBookItems(
         priceBook,
-        drafts,
+        resolvedDrafts,
         strategy,
         `Import: ${sources.map((item) => item.name).join(', ') || 'price book'}`,
       )
       onApply(merged.priceBook)
       setProgress(100)
-      setResult({
+      const summary: ImportResult = {
         added: merged.added,
         updated: merged.updated,
-        skipped: merged.skipped + normalized.invalid,
-        invalid: normalized.invalid,
-      })
+        skipped: merged.skipped + totalInvalid,
+        invalid: totalInvalid,
+        companiesCount: importedCompanyIds.length,
+      }
+      setResult(summary)
       setStatus('complete')
-      onImported(targetCompanyId, {
-        added: merged.added,
-        updated: merged.updated,
-        skipped: merged.skipped + normalized.invalid,
-        invalid: normalized.invalid,
-      })
+      onImported(importedCompanyIds[0] || targetCompanyId, summary)
     } catch (caught) {
       console.error('Price book import failed:', caught)
       setError(caught instanceof Error ? caught.message : 'Could not import the selected file')
@@ -1368,10 +1696,14 @@ function ImportDialog({
 
   const reset = () => {
     setSources([])
+    setParsedFiles([])
     setWarnings([])
-    setRows([])
+    setCompanyNameOverrides({})
     setStatus('idle')
     setError('')
+    setAiError('')
+    setUsedAI(false)
+    setShowFlagged(false)
     setProgress(0)
     setResult(null)
   }
@@ -1385,9 +1717,9 @@ function ImportDialog({
   return (
     <ModalShell
       title="Import Price Book"
-      subtitle="Multiple JSON, CSV, Excel or PDF files · rows are merged into one company"
+      subtitle="Multi-file Excel, CSV, PDF or JSON · Preview & edit rates segregated by company"
       onClose={onClose}
-      width="max-w-2xl"
+      width="max-w-5xl"
     >
       <input
         ref={fileInputRef}
@@ -1410,12 +1742,9 @@ function ImportDialog({
             onDrop={handleDrop}
           >
             <FileInput className="w-12 h-12 mx-auto text-text-muted mb-4" />
-            <p className="text-text-secondary mb-2">Select multiple files or drop them here</p>
+            <p className="text-text-secondary mb-2">Select multiple Excel, CSV, PDF or JSON files or drop them here</p>
             <p className="text-xs text-text-muted">
-              Supports JSON, CSV, Excel (.xlsx, .xls) and PDF · headers auto-detected on any row
-            </p>
-            <p className="text-xs text-text-muted mt-2">
-              Recognized columns: Description/Equipment/Service, Qty, Rate, Size, Class, Unit, Remarks, Serial No
+              Company names detected from filenames, headers & sheet names · interactive equipment & rate preview before import
             </p>
           </div>
         )}
@@ -1423,7 +1752,7 @@ function ImportDialog({
         {status === 'reading' && (
           <div className="text-center py-12">
             <Loader2 className="w-10 h-10 mx-auto text-primary animate-spin mb-4" />
-            <p className="font-medium text-text-primary">Reading file...</p>
+            <p className="font-medium text-text-primary">Reading files...</p>
             <p className="text-sm text-text-muted mt-1">
               {sources.map((item) => item.name).join(', ')}
             </p>
@@ -1431,58 +1760,250 @@ function ImportDialog({
         )}
 
         {status === 'ready' && sources.length > 0 && (
-          <div className="space-y-5">
-            <div className="flex items-center justify-between p-4 glass-hover rounded-xl gap-3">
-              <div className="min-w-0">
-                <p className="font-medium text-text-primary truncate">
-                  {sources.map((item) => item.name).join(', ')}
-                </p>
+          <div className="space-y-4">
+            <div className="flex items-center justify-between p-4 glass-hover rounded-xl gap-3 flex-wrap">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="font-medium text-text-primary truncate">
+                    {sources.length} {sources.length === 1 ? 'file' : 'files'}: {sources.map((item) => item.name).join(', ')}
+                  </p>
+                  {usedAI && (
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-primary/15 text-primary border border-primary/30 inline-flex items-center gap-1">
+                      <Sparkles className="w-3 h-3" />
+                      AI Extracted
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-text-muted mt-0.5">
-                  {rows.length} rows · {drafts.length} valid · {normalized.invalid} invalid · {duplicateCount} duplicated in file
+                  {totalRows} rows · {totalDraftCount} selected · {duplicateCount} duplicates · {companyGroups.length}{' '}
+                  {companyGroups.length === 1 ? 'company' : 'companies'}
                 </p>
                 {warnings.length > 0 && (
                   <p className="text-xs text-warning mt-1">{warnings.join(' · ')}</p>
                 )}
+                {aiError && (
+                  <p className="text-xs text-error mt-1">{aiError}</p>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={reset}
-                className="glass-hover px-3 py-1.5 rounded-lg text-sm text-text-secondary hover:text-error shrink-0"
-              >
-                <X className="w-4 h-4 mr-1 inline" />
-                Remove
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-text-secondary mb-2" htmlFor="import-company">
-                  Import into company
-                </label>
-                <select
-                  id="import-company"
-                  value={targetCompanyId}
-                  onChange={(event) => setTargetCompanyId(event.target.value)}
-                  className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle"
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleSmartAIParse()}
+                  disabled={aiLoading}
+                  className="glass-hover px-3 py-1.5 rounded-lg text-xs font-semibold text-primary border border-primary/35 bg-primary/10 hover:bg-primary/20 flex items-center gap-1.5 disabled:opacity-50"
                 >
-                  {companies.map((company) => (
-                    <option key={company.id} value={company.id}>{company.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-text-secondary mb-2">Duplicate handling</label>
-                <p className="text-sm text-text-secondary glass-hover px-3 py-2 rounded-lg">
-                  {mergeableCount} of {drafts.length} rows match existing items
-                </p>
+                  {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  {aiLoading ? 'Parsing...' : 'Smart Parse with AI'}
+                </button>
+                <button
+                  type="button"
+                  onClick={reset}
+                  className="glass-hover px-3 py-1.5 rounded-lg text-sm text-text-secondary hover:text-error"
+                >
+                  <X className="w-4 h-4 mr-1 inline" />
+                  Remove
+                </button>
               </div>
             </div>
 
-            <div className="space-y-2">
+            {/* Company Grouping */}
+            <div className="p-3.5 rounded-xl border border-border-subtle bg-bg-secondary/40 space-y-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <label className="flex items-center gap-2 text-sm font-medium text-text-primary cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={segregateByCompany}
+                    onChange={(event) => setSegregateByCompany(event.target.checked)}
+                    className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary"
+                  />
+                  Segregate & group equipment rates by company name
+                </label>
+                <span className="text-xs text-text-muted">
+                  {totalMergeableCount} of {totalDraftCount} match existing items
+                </span>
+              </div>
+
+              {segregateByCompany ? (
+                <div className="space-y-2 max-h-36 overflow-y-auto pr-1">
+                  {companyGroups.map((group) => (
+                    <div
+                      key={group.rawKey}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2 rounded-xl glass border border-border-subtle"
+                    >
+                      <div className="flex items-center gap-2 flex-1 min-w-0">
+                        <Building2 className="w-4 h-4 text-primary shrink-0" />
+                        <input
+                          type="text"
+                          value={companyNameOverrides[group.rawKey] ?? group.detectedName}
+                          onChange={(event) =>
+                            setCompanyNameOverrides((prev) => ({
+                              ...prev,
+                              [group.rawKey]: event.target.value,
+                            }))
+                          }
+                          aria-label={`Company name for ${group.detectedName}`}
+                          className="w-full px-2.5 py-1 rounded-lg text-sm font-medium bg-bg-secondary border border-border-subtle focus-ring"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2 text-xs shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded-md font-medium ${
+                            group.existingCompany
+                              ? 'bg-secondary/15 text-secondary'
+                              : 'bg-success/15 text-success'
+                          }`}
+                        >
+                          {group.existingCompany ? 'Existing company' : 'New company'}
+                        </span>
+                        <span className="text-text-secondary font-medium">
+                          {group.drafts.length} {group.drafts.length === 1 ? 'item' : 'items'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-medium text-text-secondary mb-1.5" htmlFor="import-company">
+                    Import all items into single company
+                  </label>
+                  <select
+                    id="import-company"
+                    value={targetCompanyId}
+                    onChange={(event) => setTargetCompanyId(event.target.value)}
+                    className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle"
+                  >
+                    {companies.map((company) => (
+                      <option key={company.id} value={company.id}>{company.name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {/* Interactive Equipment & Rate Preview Table */}
+            <div className="rounded-xl border border-border-subtle overflow-hidden bg-bg-secondary/20">
+              <div className="px-3.5 py-2 border-b border-border-subtle flex items-center justify-between text-xs font-medium text-text-secondary bg-bg-secondary/60">
+                <span>Equipment & Rate Preview (edit inline before saving)</span>
+                <span className="text-text-muted">{totalDraftCount} selected for import</span>
+              </div>
+              <div className="max-h-60 overflow-auto">
+                <table className="w-full text-xs">
+                  <thead className="sticky top-0 bg-bg-secondary/95 border-b border-border-subtle text-text-muted">
+                    <tr>
+                      <th className="w-9 px-2 py-2 text-center">Add</th>
+                      <th className="min-w-[200px] px-2 py-2 text-left">Description</th>
+                      <th className="w-28 px-2 py-2 text-left">Company</th>
+                      <th className="w-24 px-2 py-2 text-left">Category</th>
+                      <th className="w-16 px-2 py-2 text-center">Unit</th>
+                      <th className="w-28 px-2 py-2 text-right">Rate (SAR)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border-subtle">
+                    {parsedFiles.flatMap((fileEntry) =>
+                      fileEntry.drafts.map((draft) => (
+                        <tr key={draft.previewId} className={draft.include ? 'hover:bg-bg-secondary/40' : 'opacity-45'}>
+                          <td className="px-2 py-1.5 text-center">
+                            <input
+                              type="checkbox"
+                              checked={draft.include}
+                              onChange={(e) => updatePreviewDraft(draft.previewId, { include: e.target.checked })}
+                              className="w-3.5 h-3.5 accent-primary rounded"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <input
+                              type="text"
+                              value={draft.description}
+                              onChange={(e) => updatePreviewDraft(draft.previewId, { description: e.target.value })}
+                              className="w-full px-2 py-1 rounded bg-transparent border border-border-subtle focus-ring"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5 text-text-muted truncate max-w-[120px]">
+                            {segregateByCompany
+                              ? (companyNameOverrides[normalizeCompanyKey(draft.companyName || fallbackCompany?.name || 'Imported Company')] ??
+                                  draft.companyName) || fallbackCompany?.name
+                              : fallbackCompany?.name}
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <input
+                              type="text"
+                              value={draft.category}
+                              onChange={(e) => updatePreviewDraft(draft.previewId, { category: e.target.value })}
+                              className="w-full px-1.5 py-1 rounded bg-transparent border border-border-subtle focus-ring"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <input
+                              type="text"
+                              value={draft.unit}
+                              onChange={(e) => updatePreviewDraft(draft.previewId, { unit: e.target.value })}
+                              className="w-full px-1.5 py-1 rounded text-center bg-transparent border border-border-subtle focus-ring"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={draft.rate}
+                              onChange={(e) => updatePreviewDraft(draft.previewId, { rate: Number(e.target.value) || 0 })}
+                              className={`w-full px-2 py-1 rounded text-right font-mono bg-transparent border focus-ring ${
+                                draft.rate <= 0 ? 'border-warning/60 text-warning' : 'border-border-subtle'
+                              }`}
+                            />
+                          </td>
+                        </tr>
+                      )),
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {allFlagged.length > 0 && (
+              <div className="rounded-xl border border-warning/30 bg-warning/5 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowFlagged((prev) => !prev)}
+                  className="w-full px-3.5 py-2 flex items-center justify-between text-xs font-medium text-warning"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    {allFlagged.length} Flagged Row{allFlagged.length === 1 ? '' : 's'} (click to recover)
+                  </span>
+                  {showFlagged ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+                {showFlagged && (
+                  <div className="px-3.5 pb-3 max-h-32 overflow-y-auto space-y-1.5">
+                    {allFlagged.map((row) => (
+                      <div
+                        key={`${row.fileIdx}-${row.rowIndex}`}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-bg-secondary/60 border border-border-subtle text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-medium text-text-primary">{row.description}</p>
+                          <p className="text-[11px] text-text-muted">{row.sourceName} · {row.reason}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => recoverFlaggedRow(row.fileIdx, row)}
+                          className="px-2 py-1 rounded bg-primary/15 text-primary hover:bg-primary/25 font-medium shrink-0"
+                        >
+                          + Recover
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {strategies.map((option) => (
                 <label
                   key={option.value}
-                  className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                  className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
                     strategy === option.value
                       ? 'border-primary/60 bg-primary/10'
                       : 'border-border-subtle hover:bg-bg-secondary/50'
@@ -1494,25 +2015,26 @@ function ImportDialog({
                     value={option.value}
                     checked={strategy === option.value}
                     onChange={() => setStrategy(option.value)}
-                    className="mt-1 accent-primary"
+                    className="mt-0.5 accent-primary"
                   />
                   <span>
-                    <span className="block text-sm font-medium text-text-primary">{option.label}</span>
-                    <span className="block text-xs text-text-muted mt-0.5">{option.hint}</span>
+                    <span className="block text-xs font-medium text-text-primary">{option.label}</span>
+                    <span className="block text-[11px] text-text-muted mt-0.5">{option.hint}</span>
                   </span>
                 </label>
               ))}
             </div>
 
             <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
+              whileHover={{ scale: 1.01 }}
+              whileTap={{ scale: 0.99 }}
               onClick={() => void handleImport()}
-              disabled={drafts.length === 0}
+              disabled={totalDraftCount === 0}
               className="w-full glass-hover px-4 py-3 rounded-xl font-medium flex items-center justify-center gap-2 bg-primary text-white hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <GitMerge className="w-4 h-4" />
-              Import {drafts.length} {drafts.length === 1 ? 'item' : 'items'}
+              Import {totalDraftCount} {totalDraftCount === 1 ? 'item' : 'items'}
+              {segregateByCompany && companyGroups.length > 1 ? ` across ${companyGroups.length} companies` : ''}
             </motion.button>
           </div>
         )}
@@ -1536,7 +2058,12 @@ function ImportDialog({
         {status === 'complete' && result && (
           <div className="space-y-4 text-center py-6">
             <CheckCircle className="w-16 h-16 mx-auto text-success" />
-            <p className="font-medium text-text-primary">Import Complete</p>
+            <p className="font-medium text-text-primary">
+              Import Complete
+              {result.companiesCount && result.companiesCount > 1
+                ? ` (${result.companiesCount} companies)`
+                : ''}
+            </p>
             <div className="flex flex-wrap justify-center gap-2">
               <span className="px-3 py-1 rounded-full bg-success/15 text-success text-sm">{result.added} added</span>
               <span className="px-3 py-1 rounded-full bg-secondary/15 text-secondary text-sm">{result.updated} updated</span>
@@ -1557,14 +2084,28 @@ function ImportDialog({
             <AlertCircle className="w-16 h-16 mx-auto text-error" />
             <p className="font-medium text-text-primary">Import Failed</p>
             <p className="text-sm text-text-muted">{error}</p>
-            <button
-              type="button"
-              onClick={reset}
-              className="w-full glass-hover px-4 py-3 rounded-xl font-medium flex items-center justify-center gap-2 text-error hover:bg-error/10 hover:border-error/30"
-            >
-              <RotateCcw className="w-4 h-4" />
-              Try Again
-            </button>
+            {aiError && <p className="text-xs text-error">{aiError}</p>}
+            <div className="flex flex-col sm:flex-row gap-3">
+              {sources.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleSmartAIParse()}
+                  disabled={aiLoading}
+                  className="flex-1 glass-hover px-4 py-3 rounded-xl font-medium flex items-center justify-center gap-2 text-primary border border-primary/35 bg-primary/10 hover:bg-primary/20 disabled:opacity-50"
+                >
+                  {aiLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                  {aiLoading ? 'Parsing with AI...' : 'Smart Parse with AI'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={reset}
+                className="flex-1 glass-hover px-4 py-3 rounded-xl font-medium flex items-center justify-center gap-2 text-error hover:bg-error/10 hover:border-error/30"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Try Again
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -1576,24 +2117,55 @@ function CompanyModal({
   companies,
   companyCounts,
   activeCompanyId,
+  initialEditCompanyId,
   currency,
   taxRate,
   onAdd,
+  onUpdate,
+  onSelect,
   onClose,
 }: {
   companies: Company[]
   companyCounts: Map<string, number>
   activeCompanyId: string
+  initialEditCompanyId?: string | null
   currency: string
   taxRate: number
   onAdd: (company: Company) => void
+  onUpdate: (id: string, patch: Partial<Company>) => void
+  onSelect: (id: string) => void
   onClose: () => void
 }) {
-  const [name, setName] = useState('')
-  const [vatNumber, setVatNumber] = useState('')
-  const [companyCurrency, setCompanyCurrency] = useState(currency)
-  const [companyTax, setCompanyTax] = useState(String(taxRate))
+  const initialTarget = initialEditCompanyId
+    ? companies.find((c) => c.id === initialEditCompanyId) ?? null
+    : null
+
+  const [editingId, setEditingId] = useState<string | null>(initialTarget?.id ?? null)
+  const [name, setName] = useState(initialTarget?.name ?? '')
+  const [vatNumber, setVatNumber] = useState(initialTarget?.vatNumber ?? '')
+  const [companyCurrency, setCompanyCurrency] = useState(initialTarget?.currency ?? currency)
+  const [companyTax, setCompanyTax] = useState(
+    initialTarget ? String(initialTarget.taxRate) : String(taxRate),
+  )
   const [error, setError] = useState('')
+
+  const startEdit = (company: Company) => {
+    setEditingId(company.id)
+    setName(company.name)
+    setVatNumber(company.vatNumber || '')
+    setCompanyCurrency(company.currency || currency)
+    setCompanyTax(String(company.taxRate ?? taxRate))
+    setError('')
+  }
+
+  const resetFormToAdd = () => {
+    setEditingId(null)
+    setName('')
+    setVatNumber('')
+    setCompanyCurrency(currency)
+    setCompanyTax(String(taxRate))
+    setError('')
+  }
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
@@ -1602,17 +2174,39 @@ function CompanyModal({
       setError('Company name is required')
       return
     }
-    if (companies.some((company) => company.name.toLowerCase() === trimmedName.toLowerCase())) {
+    const duplicate = companies.some(
+      (company) =>
+        company.id !== editingId &&
+        normalizeCompanyKey(company.name) === normalizeCompanyKey(trimmedName),
+    )
+    if (duplicate) {
       setError('A company with this name already exists')
       return
     }
+
     const parsedTax = Number(companyTax)
+    const normalizedTax = Number.isFinite(parsedTax)
+      ? Math.min(100, Math.max(0, parsedTax))
+      : DEFAULT_TAX_RATE
+    const normalizedCurrency = companyCurrency.trim().toUpperCase() || DEFAULT_CURRENCY
+
+    if (editingId) {
+      onUpdate(editingId, {
+        name: trimmedName,
+        vatNumber: vatNumber.trim() || undefined,
+        currency: normalizedCurrency,
+        taxRate: normalizedTax,
+      })
+      resetFormToAdd()
+      return
+    }
+
     onAdd({
       id: generateId(),
       name: trimmedName,
       vatNumber: vatNumber.trim() || undefined,
-      currency: companyCurrency.trim().toUpperCase() || DEFAULT_CURRENCY,
-      taxRate: Number.isFinite(parsedTax) ? Math.min(100, Math.max(0, parsedTax)) : DEFAULT_TAX_RATE,
+      currency: normalizedCurrency,
+      taxRate: normalizedTax,
     })
     onClose()
   }
@@ -1620,31 +2214,66 @@ function CompanyModal({
   return (
     <ModalShell
       title="Companies"
-      subtitle="Each company keeps its own price book and rates"
+      subtitle="Add or edit companies — linked Price Book items stay intact when renamed"
       onClose={onClose}
       width="max-w-lg"
     >
       <div className="p-5 border-b border-border-subtle space-y-2 max-h-[35vh] overflow-y-auto">
-        {companies.map((company) => (
-          <div key={company.id} className="glass-hover p-3 rounded-xl flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="font-medium text-text-primary truncate">
-                {company.name}
-                {company.id === activeCompanyId && (
-                  <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] bg-primary/20 text-primary">Current</span>
-                )}
-              </p>
-              <p className="text-xs text-text-muted mt-0.5">
-                {companyCounts.get(company.id) || 0} items · {company.currency} · VAT {company.taxRate}%
-                {company.vatNumber ? ` · ${company.vatNumber}` : ''}
-              </p>
+        {companies.map((company) => {
+          const isEditingThis = editingId === company.id
+          return (
+            <div
+              key={company.id}
+              className={`glass-hover p-3 rounded-xl flex items-center justify-between gap-3 border ${
+                isEditingThis ? 'border-primary bg-primary/10' : 'border-transparent'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => onSelect(company.id)}
+                className="min-w-0 flex-1 text-left"
+              >
+                <p className="font-medium text-text-primary truncate">
+                  {company.name}
+                  {company.id === activeCompanyId && (
+                    <span className="ml-2 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-primary/15 text-primary">
+                      Active
+                    </span>
+                  )}
+                </p>
+                <p className="text-xs text-text-muted mt-0.5 tabular-nums">
+                  {companyCounts.get(company.id) || 0} items · {company.currency} · VAT {company.taxRate}%
+                  {company.vatNumber ? ` · ${company.vatNumber}` : ''}
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => startEdit(company)}
+                className="glass-hover p-2 rounded-lg text-text-secondary hover:text-primary border border-border-subtle shrink-0"
+                aria-label={`Edit ${company.name}`}
+                title={`Edit ${company.name}`}
+              >
+                <Edit className="w-4 h-4" />
+              </button>
             </div>
-            <Building2 className="w-5 h-5 text-text-muted shrink-0" />
-          </div>
-        ))}
+          )
+        })}
       </div>
       <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
-        <h4 className="font-medium text-text-primary">Add a company</h4>
+        <div className="flex items-center justify-between">
+          <h4 className="font-medium text-text-primary">
+            {editingId ? 'Edit company details' : 'Add a company'}
+          </h4>
+          {editingId && (
+            <button
+              type="button"
+              onClick={resetFormToAdd}
+              className="text-xs text-primary hover:underline"
+            >
+              + Switch to Add New
+            </button>
+          )}
+        </div>
         <div>
           <label className="block text-sm font-medium text-text-secondary mb-2" htmlFor="company-name">
             Company name *
@@ -1653,19 +2282,19 @@ function CompanyModal({
             id="company-name"
             value={name}
             onChange={(event) => { setName(event.target.value); setError('') }}
-            className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border border-border-subtle"
+            className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle"
             placeholder="e.g. UIC Trading Division"
           />
         </div>
         <div>
           <label className="block text-sm font-medium text-text-secondary mb-2" htmlFor="company-vat">
-            VAT number
+            CR / VAT number
           </label>
           <input
             id="company-vat"
             value={vatNumber}
             onChange={(event) => setVatNumber(event.target.value)}
-            className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border border-border-subtle"
+            className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle"
             placeholder="Optional"
           />
         </div>
@@ -1678,7 +2307,7 @@ function CompanyModal({
               id="company-currency"
               value={companyCurrency}
               onChange={(event) => setCompanyCurrency(event.target.value)}
-              className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border border-border-subtle"
+              className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle"
             />
           </div>
           <div>
@@ -1693,20 +2322,24 @@ function CompanyModal({
               step="0.5"
               value={companyTax}
               onChange={(event) => setCompanyTax(event.target.value)}
-              className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border border-border-subtle"
+              className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle"
             />
           </div>
         </div>
         {error && <p className="text-sm text-error">{error}</p>}
         <div className="flex justify-end gap-3 pt-2 border-t border-border-subtle">
-          <button type="button" onClick={onClose} className="glass-hover px-4 py-2 rounded-xl font-medium">
-            Cancel
+          <button
+            type="button"
+            onClick={editingId ? resetFormToAdd : onClose}
+            className="glass-hover px-4 py-2 rounded-xl font-medium"
+          >
+            {editingId ? 'Cancel Edit' : 'Cancel'}
           </button>
           <button
             type="submit"
             className="glass-hover px-4 py-2 rounded-xl font-medium bg-primary text-white hover:bg-primary-hover"
           >
-            Add Company
+            {editingId ? 'Save Changes' : 'Add Company'}
           </button>
         </div>
       </form>

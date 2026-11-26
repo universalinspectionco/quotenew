@@ -1,4 +1,4 @@
-﻿export interface Quotation {
+export interface Quotation {
   id: string
   type: 'standard' | 'valve'
   quoteNumber: string
@@ -86,6 +86,10 @@ export interface QuotationItem {
   sNo?: number
   /** Serial number extracted from equipment lists (e.g. "S/N: 12345"). */
   serialNo?: string
+  /** Tracks where this item's rate originated. */
+  rateSource?: 'file' | 'pricebook' | 'manual'
+  /** ID of the matched PriceBookItem when rateSource is 'pricebook'. */
+  matchedPriceBookId?: string
 }
 
 export interface AnnexurePage {
@@ -152,14 +156,32 @@ export interface CompanySettings {
   cinNumber?: string
 }
 
+export type DocumentHeaderFooterFormat = 'uic-official' | 'valve-test'
+export type WatermarkPosition =
+  | 'center'
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right'
+
 export interface LetterheadSettings {
   logo?: string
   logoPosition: 'left' | 'center' | 'right'
   showLogo: boolean
   headerText?: string
   footerText?: string
+  headerImage?: string
+  showHeaderImage?: boolean
+  footerImage?: string
+  showFooterImage?: boolean
+  watermarkImage?: string
+  showWatermark?: boolean
+  watermarkOpacity?: number
+  watermarkScale?: number
+  watermarkPosition?: WatermarkPosition
   backgroundImage?: string
   backgroundOpacity: number
+  documentFormat?: DocumentHeaderFooterFormat
 }
 
 export interface SignatureSettings {
@@ -173,7 +195,7 @@ export interface BrandingSettings {
   primaryColor: string
   secondaryColor: string
   fontFamily: string
-  theme: 'neumorphism' | 'maximalism' | 'minimalism'
+  theme: 'glassmorphism' | 'maximalism' | 'minimalism'
   accentColor: string
   borderRadius: 'sm' | 'md' | 'lg' | 'xl' | 'full'
   animationsEnabled: boolean
@@ -198,6 +220,9 @@ export interface DefaultSettings {
   validityDays: number
 }
 
+export type SaveShortcutOption = 'ctrl+s' | 'ctrl+shift+s' | 'alt+s'
+export type PreviewShortcutOption = 'ctrl+p' | 'ctrl+shift+p' | 'ctrl+enter'
+
 export interface UserPreferences {
   theme: Settings['branding']['theme']
   language: 'en' | 'ar'
@@ -211,6 +236,14 @@ export interface UserPreferences {
   favoriteItems: string[]
   /** Local directory chosen in Settings → Local Storage for JSON backups. */
   backupFolder?: string
+  /** Automatically persist unsaved quotation edits as a draft. */
+  autoSaveDrafts?: boolean
+  /** Automatically open Document Preview modal after saving via shortcut. */
+  autoPreviewOnSave?: boolean
+  /** Keyboard shortcut to save the current quotation. */
+  saveShortcut?: SaveShortcutOption
+  /** Keyboard shortcut to toggle Document Preview. */
+  previewShortcut?: PreviewShortcutOption
 }
 
 export interface AppState {
@@ -287,11 +320,20 @@ export interface AIQuoteItem {
   rate: number
   taxRate?: number
   hsnCode?: string
+  sizeInch?: string
+  classRating?: string
+  remarks?: string
 }
 
 export interface AIQuoteResponse {
+  title?: string
+  project?: string
+  quoteType?: 'standard' | 'valve'
   items: AIQuoteItem[]
+  scopeOfWork?: string[]
   notes?: string
   terms?: string
   confidence: number
+  mode?: 'auto'
+  modelUsed?: string
 }

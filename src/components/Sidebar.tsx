@@ -1,4 +1,4 @@
-﻿"use client"
+"use client"
 
 import { motion, AnimatePresence } from 'motion/react'
 import { useState } from 'react'
@@ -14,15 +14,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Home,
-  Search,
   Plus,
-  Sun,
-  Moon,
-  Globe,
   Palette,
 } from 'lucide-react'
 import { useStore } from '@/services/store'
-import { useTheme } from '@/hooks/useTheme'
 
 const navigation = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, shortcut: '1' },
@@ -37,9 +32,7 @@ const navigation = [
 
 export function Sidebar() {
   const { currentView, setView, preferences, updatePreferences, setSelectedQuote } = useStore()
-  const { theme, setTheme, themes } = useTheme()
   const [collapsed, setCollapsed] = useState(preferences.sidebarCollapsed)
-  const [hoveredItem, setHoveredItem] = useState<string | null>(null)
 
   const handleToggleCollapse = () => {
     const newCollapsed = !collapsed
@@ -51,11 +44,11 @@ export function Sidebar() {
     <motion.aside
       initial={false}
       animate={{
-        width: collapsed ? 72 : 280,
+        width: collapsed ? 72 : 264,
         transition: { type: 'spring', stiffness: 400, damping: 30 },
       }}
       className="glass-elevated flex flex-col h-full border-r border-border-subtle overflow-hidden relative"
-      style={{ width: collapsed ? 72 : 280 }}
+      style={{ width: collapsed ? 72 : 264 }}
     >
       <div className="flex items-center justify-between h-16 px-4 border-b border-border-subtle">
         <motion.div
@@ -80,50 +73,13 @@ export function Sidebar() {
       </div>
 
       <nav className="flex-1 overflow-y-auto px-2 py-4 space-y-1" role="navigation" aria-label="Main navigation">
-        <AnimatePresence mode="popLayout">
-          {!collapsed && (
-            <motion.div
-              key="theme-selector"
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              className="mb-4"
-            >
-              <label className="block text-xs font-medium text-text-muted px-3 mb-2 uppercase tracking-wider">
-                Theme
-              </label>
-              <div className="grid grid-cols-2 gap-2 px-2">
-                {themes.map((t) => (
-                  <motion.button
-                    key={t.id}
-                    onClick={() => setTheme(t.id)}
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.98 }}
-                    className={`relative p-3 rounded-xl transition-all duration-200 ${
-                      theme === t.id
-                        ? 'ring-2 ring-primary shadow-glow'
-                        : 'hover:bg-bg-tertiary hover:border-border-default'
-                    } glass-hover`}
-                  >
-                    <div
-                      className="w-full h-8 rounded-lg"
-                      style={{ background: t.gradient }}
-                    />
-                    <span className="text-xs font-medium text-text-secondary mt-2 block text-center">{t.label}</span>
-                  </motion.button>
-                ))}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
         {navigation.map((item) => (
           <motion.button
             key={item.id}
             onClick={() => setView(item.id)}
             whileHover={{ x: collapsed ? 0 : 4 }}
             whileTap={{ scale: 0.98 }}
-            className={`relative flex items-center gap-3 px-3 py-3 rounded-xl transition-all duration-200 group ${
+            className={`w-full relative flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-200 group ${
               currentView === item.id
                 ? 'bg-primary/15 border border-primary/30 text-primary shadow-glass'
                 : 'text-text-secondary hover:text-text-primary hover:bg-bg-tertiary glass-hover'

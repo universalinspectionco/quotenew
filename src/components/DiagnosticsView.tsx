@@ -545,7 +545,7 @@ function validateQuotations(quotes: any[]): boolean {
 }
 
 function isValidQuotation(q: any): boolean {
-  return q && q.id && q.quoteNumber && q.client && q.client.name && Array.isArray(q.items)
+  return q && q.id && q.quoteNumber && q.client && (q.client.company || q.client.name) && Array.isArray(q.items)
 }
 
 function validatePriceBook(items: any[]): boolean {

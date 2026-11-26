@@ -1,13 +1,16 @@
 "use client"
 
 import { motion, AnimatePresence } from 'motion/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ChangeEvent } from 'react'
 import {
-  Building, FileText, PenTool, Palette, Hash, Shield, Database, Download, Upload, RotateCcw, Trash2, Save, Eye, Globe, Moon, Sun, Bell, Key, User, Plus, X, Folder, Check,
+  Building, FileText, PenTool, Palette, Hash, Shield, Database, Download, Upload, RotateCcw, Trash2, Save, Eye, Globe, Folder, Check, Image as ImageIcon, Layers, Keyboard,
 } from 'lucide-react'
-import { useStore } from '@/services/store'
+import { useStore, defaultSettings } from '@/services/store'
 import { SignaturePad } from '@/components/SignaturePad'
 import { CollapsibleSection } from '@/components/CollapsibleSection'
+import { PREVIEW_SHORTCUT_OPTIONS, SAVE_SHORTCUT_OPTIONS } from '@/utils/shortcuts'
+import type { PreviewShortcutOption, SaveShortcutOption, WatermarkPosition } from '@/types'
 import {
   createBackup,
   listBackupFiles,
@@ -244,14 +247,27 @@ export function SettingsView() {
               className="max-w-4xl"
             >
               {activeSection === 'company' && <CompanySettingsForm settings={settings.company} onChange={updateSettings} />}
-              {activeSection === 'letterhead' && <LetterheadSettingsForm settings={settings.letterhead} onChange={updateSettings} />}
+              {activeSection === 'letterhead' && <LetterheadSettingsForm settings={settings.letterhead} company={settings.company} onChange={updateSettings} addToast={addToast} />}
               {activeSection === 'signature' && <SignatureSettingsForm settings={settings.signature} onChange={updateSettings} />}
-              {activeSection === 'branding' && <BrandingSettingsForm settings={settings.branding} onChange={updateSettings} themes={themes} currentTheme={currentTheme} setTheme={setTheme} />}
+              {activeSection === 'branding' && (
+                <BrandingSettingsForm
+                  settings={settings.branding}
+                  defaults={settings.defaults}
+                  preferences={preferences}
+                  onChange={updateSettings}
+                  onUpdatePreferences={updatePreferences}
+                  themes={themes}
+                  currentTheme={currentTheme}
+                  setTheme={(t) => { setTheme(t); updatePreferences({ theme: t }) }}
+                />
+              )}
               {activeSection === 'numbering' && <NumberingSettingsForm settings={settings.numbering} onChange={updateSettings} />}
               {activeSection === 'defaults' && (
                 <DefaultsSettingsForm
                   settings={settings.defaults}
+                  preferences={preferences}
                   onChange={updateSettings}
+                  onUpdatePreferences={updatePreferences}
                   onExport={handleExportData}
                   onImport={handleImportData}
                   onClear={handleClearData}
@@ -340,27 +356,27 @@ function CompanySettingsForm({ settings, onChange }: { settings: any; onChange: 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Company Name *</label>
-            <input type="text" value={settings.name} onChange={e => update('name', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none" />
+            <input type="text" value={settings.name} onChange={e => update('name', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle" />
           </div>
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Phone *</label>
-            <input type="tel" value={settings.phone} onChange={e => update('phone', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none" />
+            <input type="tel" value={settings.phone} onChange={e => update('phone', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle" />
           </div>
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Email *</label>
-            <input type="email" value={settings.email} onChange={e => update('email', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none" />
+            <input type="email" value={settings.email} onChange={e => update('email', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle" />
           </div>
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Website</label>
-            <input type="url" value={settings.website || ''} onChange={e => update('website', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none" />
+            <input type="url" value={settings.website || ''} onChange={e => update('website', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle" />
           </div>
           <div className="md:col-span-2">
             <label className="block text-sm font-medium text-text-secondary mb-2">Address *</label>
-            <textarea value={settings.address} onChange={e => update('address', e.target.value)} rows={3} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none resize-none" />
+            <textarea value={settings.address} onChange={e => update('address', e.target.value)} rows={3} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle resize-none" />
           </div>
           <div>
-            <label className="block text-sm font-medium text-text-secondary mb-2">VAT Number *</label>
-            <input type="text" value={settings.vatNumber || ''} onChange={e => update('vatNumber', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none" />
+            <label className="block text-sm font-medium text-text-secondary mb-2">CR / VAT Number *</label>
+            <input type="text" value={settings.vatNumber || ''} onChange={e => update('vatNumber', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle" />
           </div>
         </div>
       </div>
@@ -368,20 +384,387 @@ function CompanySettingsForm({ settings, onChange }: { settings: any; onChange: 
   )
 }
 
-function LetterheadSettingsForm({ settings, onChange }: { settings: any; onChange: (partial: any) => void }) {
+const DOCUMENT_FORMATS = [
+  {
+    id: 'uic-official',
+    title: 'UIC Official Dual Format (Auto Standard / Valve)',
+    badge: 'Recommended',
+    description:
+      'Uses the official navy UIC banner & footer for Standard Inspection quotes and the white UIC letterhead & Jubail footer for Valve Hydro Test quotes.',
+  },
+  {
+    id: 'valve-test',
+    title: 'UIC White Letterhead & Hydro Test Header',
+    badge: '95161-Mia Arabia Ref',
+    description:
+      'Applies the official white UIC letterhead banner (CR No. 2055011643, UKAS ISO) and Jubail footer across all exported quotations.',
+  },
+] as const
+
+const WATERMARK_POSITIONS: Array<{ value: WatermarkPosition; label: string }> = [
+  { value: 'center', label: 'Center' },
+  { value: 'top-left', label: 'Top Left' },
+  { value: 'top-right', label: 'Top Right' },
+  { value: 'bottom-left', label: 'Bottom Left' },
+  { value: 'bottom-right', label: 'Bottom Right' },
+]
+
+function readImageAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('Could not read image file'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function ImageUploadCard({
+  label,
+  hint,
+  value,
+  enabled,
+  onToggleEnabled,
+  onUpload,
+  onClear,
+  aspectLabel,
+}: {
+  label: string
+  hint: string
+  value?: string
+  enabled: boolean
+  onToggleEnabled: (checked: boolean) => void
+  onUpload: (dataUrl: string) => void
+  onClear: () => void
+  aspectLabel: string
+}) {
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    const dataUrl = await readImageAsDataUrl(file)
+    if (dataUrl) onUpload(dataUrl)
+  }
+
+  return (
+    <div className="p-4 rounded-xl border border-border-subtle bg-bg-secondary/40 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <p className="text-sm font-semibold text-text-primary">{label}</p>
+          <p className="text-xs text-text-muted">{hint}</p>
+        </div>
+        <label className="flex items-center gap-2 text-xs font-medium text-text-secondary cursor-pointer shrink-0">
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e) => onToggleEnabled(e.target.checked)}
+            className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary"
+          />
+          Show
+        </label>
+      </div>
+
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+        onChange={(e) => void handleFileChange(e)}
+        className="hidden"
+      />
+
+      <div className="h-24 rounded-lg border border-dashed border-border-default bg-white/90 flex items-center justify-center overflow-hidden p-2">
+        {value ? (
+          <img src={value} alt={label} className="max-h-full max-w-full object-contain" />
+        ) : (
+          <div className="text-center text-xs text-slate-500">
+            <ImageIcon className="w-5 h-5 mx-auto mb-1 opacity-60" />
+            <span>{aspectLabel}</span>
+          </div>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          className="flex-1 glass-hover px-3 py-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 border border-border-subtle"
+        >
+          <Upload className="w-3.5 h-3.5" />
+          {value ? 'Replace Image' : 'Upload Image'}
+        </button>
+        {value && (
+          <button
+            type="button"
+            onClick={onClear}
+            className="glass-hover px-3 py-1.5 rounded-lg text-xs font-medium text-error hover:bg-error/10 border border-border-subtle"
+          >
+            Reset
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function LetterheadSettingsForm({
+  settings,
+  company,
+  onChange,
+  addToast,
+}: {
+  settings: any
+  company: any
+  onChange: (partial: any) => void
+  addToast: (toast: any) => void
+}) {
   const update = (field: string, value: any) => onChange({ letterhead: { ...settings, [field]: value } })
+  const activeFormat = settings.documentFormat === 'valve-test' ? 'valve-test' : 'uic-official'
+
+  const showHeader = settings.showHeaderImage !== false && settings.showLogo !== false
+  const showFooter = settings.showFooterImage !== false && settings.showLogo !== false
+  const showWatermark = settings.showWatermark !== false
+  const wmOpacity = typeof settings.watermarkOpacity === 'number' ? settings.watermarkOpacity : 0.1
+  const wmScale = typeof settings.watermarkScale === 'number' ? settings.watermarkScale : 1
+  const wmPosition: WatermarkPosition = settings.watermarkPosition || 'center'
+
+  const wmPosClass =
+    wmPosition === 'top-left'
+      ? 'items-start justify-start p-3'
+      : wmPosition === 'top-right'
+        ? 'items-start justify-end p-3'
+        : wmPosition === 'bottom-left'
+          ? 'items-end justify-start p-3'
+          : wmPosition === 'bottom-right'
+            ? 'items-end justify-end p-3'
+            : 'items-center justify-center'
+
+  const handleImageUploaded = (field: string, label: string, dataUrl: string) => {
+    update(field, dataUrl)
+    addToast({ type: 'success', title: `${label} Saved`, message: 'Stored locally for PDF, Excel, and print previews' })
+  }
 
   return (
     <div className="space-y-6">
       <div className="glass-elevated p-6 rounded-2xl border border-border-subtle">
-        <h3 className="text-lg font-semibold mb-6 flex items-center gap-2">
+        <h3 className="text-lg font-semibold mb-2 flex items-center gap-2">
           <FileText className="w-5 h-5" />
-          Letterhead Configuration
+          Export Document Header &amp; Footer Format
+        </h3>
+        <p className="text-sm text-text-muted mb-5">
+          Choose the default layout for exported PDF and Excel quotations. Upload custom Header, Footer, or Watermark images below to override the official UIC artwork.
+        </p>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-6">
+          {DOCUMENT_FORMATS.map((fmt) => {
+            const selected = activeFormat === fmt.id
+            return (
+              <motion.button
+                key={fmt.id}
+                type="button"
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.99 }}
+                onClick={() => update('documentFormat', fmt.id)}
+                className={`relative text-left p-4 rounded-xl border-2 transition-all ${
+                  selected
+                    ? 'border-primary bg-primary/10 shadow-glow'
+                    : 'border-border-subtle glass-hover'
+                }`}
+                aria-pressed={selected}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-primary/15 text-primary">
+                    {fmt.badge}
+                  </span>
+                  {selected && (
+                    <span className="w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center shrink-0">
+                      <Check className="w-3 h-3" />
+                    </span>
+                  )}
+                </div>
+                <p className="font-semibold text-sm text-text-primary">{fmt.title}</p>
+                <p className="text-xs text-text-muted mt-1 leading-relaxed">{fmt.description}</p>
+              </motion.button>
+            )
+          })}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+          <ImageUploadCard
+            label="Header Image"
+            hint="PNG, JPG, or SVG top letterhead"
+            value={settings.headerImage}
+            enabled={showHeader}
+            onToggleEnabled={(checked) => update('showHeaderImage', checked)}
+            onUpload={(dataUrl) => handleImageUploaded('headerImage', 'Header Image', dataUrl)}
+            onClear={() => update('headerImage', undefined)}
+            aspectLabel="Using official UIC header"
+          />
+          <ImageUploadCard
+            label="Footer Image"
+            hint="PNG, JPG, or SVG bottom footer"
+            value={settings.footerImage}
+            enabled={showFooter}
+            onToggleEnabled={(checked) => update('showFooterImage', checked)}
+            onUpload={(dataUrl) => handleImageUploaded('footerImage', 'Footer Image', dataUrl)}
+            onClear={() => update('footerImage', undefined)}
+            aspectLabel="Using official UIC footer"
+          />
+          <ImageUploadCard
+            label="Watermark Image"
+            hint="Faint background stamp on pages"
+            value={settings.watermarkImage}
+            enabled={showWatermark}
+            onToggleEnabled={(checked) => update('showWatermark', checked)}
+            onUpload={(dataUrl) => handleImageUploaded('watermarkImage', 'Watermark Image', dataUrl)}
+            onClear={() => update('watermarkImage', undefined)}
+            aspectLabel="Using UIC emblem watermark"
+          />
+        </div>
+
+        <div className="p-4 rounded-xl border border-border-subtle bg-bg-secondary/40 grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+          <div>
+            <div className="flex items-center justify-between text-sm font-medium text-text-secondary mb-2">
+              <span>Watermark Opacity</span>
+              <span className="font-mono text-xs text-primary">{Math.round(wmOpacity * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min="0.04"
+              max="0.5"
+              step="0.02"
+              value={wmOpacity}
+              onChange={(e) => update('watermarkOpacity', parseFloat(e.target.value))}
+              className="w-full accent-primary"
+            />
+          </div>
+          <div>
+            <div className="flex items-center justify-between text-sm font-medium text-text-secondary mb-2">
+              <span>Watermark Scale</span>
+              <span className="font-mono text-xs text-primary">{Math.round(wmScale * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min="0.4"
+              max="1.5"
+              step="0.05"
+              value={wmScale}
+              onChange={(e) => update('watermarkScale', parseFloat(e.target.value))}
+              className="w-full accent-primary"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-text-secondary mb-2">Watermark Placement</label>
+            <select
+              value={wmPosition}
+              onChange={(e) => update('watermarkPosition', e.target.value)}
+              className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle"
+            >
+              {WATERMARK_POSITIONS.map((pos) => (
+                <option key={pos.value} value={pos.value}>{pos.label}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Live Document Preview */}
+        <div className="rounded-xl border border-border-default bg-white text-slate-900 p-4 space-y-3 shadow-sm">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5" />
+              Live Export Preview (Header · Watermark · Footer)
+            </span>
+            <span className="text-xs font-medium text-indigo-700">
+              {settings.headerImage || settings.footerImage ? 'Custom Images Active' : DOCUMENT_FORMATS.find((f) => f.id === activeFormat)?.title}
+            </span>
+          </div>
+
+          <div className="relative rounded-lg border border-slate-200 overflow-hidden bg-white p-3 space-y-3">
+            {showWatermark && (
+              <div className={`pointer-events-none absolute inset-0 flex ${wmPosClass} overflow-hidden`}>
+                <img
+                  src={settings.watermarkImage || './assets/aistudio/letter_head_UIC_bec4c0c3.png'}
+                  alt=""
+                  className="max-w-[55%] max-h-[55%] object-contain select-none"
+                  style={{ opacity: wmOpacity, transform: `scale(${wmScale})` }}
+                />
+              </div>
+            )}
+
+            <div className="relative z-10 space-y-2.5">
+              {showHeader && (
+                settings.headerImage ? (
+                  <img src={settings.headerImage} alt="Custom Header" className="w-full max-h-20 object-contain" />
+                ) : activeFormat === 'uic-official' ? (
+                  <div className="rounded bg-[#1D3B8B] text-white px-4 py-2 flex items-center justify-between text-xs">
+                    <span className="font-bold tracking-wide text-sm">{company?.name || 'UNIVERSAL INSPECTION CO. LTD.'}</span>
+                    <span className="opacity-90">CR No. {company?.vatNumber || '2055011643'} · UKAS ISO</span>
+                  </div>
+                ) : (
+                  <img
+                    src="./assets/aistudio/letter_head_UIC_bec4c0c3.png"
+                    alt="Official UIC Letterhead"
+                    className="w-full max-h-20 object-contain"
+                  />
+                )
+              )}
+
+              <div
+                className={
+                  activeFormat === 'uic-official'
+                    ? 'bg-[#1D3B8B] text-white text-center font-bold text-xs py-1 rounded-sm'
+                    : 'bg-[#D1D5DB] border-y border-slate-700 text-slate-900 text-center font-bold text-xs py-1'
+                }
+              >
+                {activeFormat === 'uic-official' ? 'QUOTATION FOR INSPECTION SERVICES' : 'QUOTATION FOR THE HYDRO TEST SERVICES'}
+              </div>
+
+              <div className="border border-slate-300 rounded text-[11px] overflow-hidden bg-white/80">
+                <div className="grid grid-cols-5 bg-slate-100 font-semibold border-b border-slate-300 px-2 py-1 text-slate-700">
+                  <span>S No</span>
+                  <span className="col-span-2">Description</span>
+                  <span className="text-center">Qty</span>
+                  <span className="text-right">Amount (SAR)</span>
+                </div>
+                <div className="grid grid-cols-5 px-2 py-1.5 text-slate-800">
+                  <span>1</span>
+                  <span className="col-span-2">Pressure Gauge / Valve Inspection</span>
+                  <span className="text-center">02</span>
+                  <span className="text-right font-mono">1,500.00</span>
+                </div>
+              </div>
+
+              {showFooter && (
+                settings.footerImage ? (
+                  <img src={settings.footerImage} alt="Custom Footer" className="w-full max-h-14 object-contain" />
+                ) : activeFormat === 'uic-official' ? (
+                  <div className="rounded bg-[#1D3B8B] text-white px-3 py-1.5 flex items-center justify-between text-[11px]">
+                    <span>P.O. Box No. 2072, Jubail 31951, K.S.A.</span>
+                    <span>Page 1 of 1</span>
+                    <span>{company?.website || 'www.ui.com.sa'}</span>
+                  </div>
+                ) : (
+                  <img
+                    src="./assets/aistudio/letter_foot_UIC_8f7778cc.png"
+                    alt="Official UIC Footer"
+                    className="w-full max-h-14 object-contain"
+                  />
+                )
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="glass-elevated p-6 rounded-2xl border border-border-subtle">
+        <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+          <FileText className="w-5 h-5" />
+          Letterhead Labels &amp; Print Options
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Logo Position</label>
-            <select value={settings.logoPosition} onChange={e => update('logoPosition', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none">
+            <select value={settings.logoPosition} onChange={e => update('logoPosition', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle">
               <option value="left">Left</option>
               <option value="center">Center</option>
               <option value="right">Right</option>
@@ -390,25 +773,16 @@ function LetterheadSettingsForm({ settings, onChange }: { settings: any; onChang
           <div className="flex items-end">
             <label className="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" checked={settings.showLogo} onChange={e => update('showLogo', e.target.checked)} className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary" />
-              <span className="text-sm font-medium text-text-secondary">Show Logo</span>
+              <span className="text-sm font-medium text-text-secondary">Show Official / Custom Banners</span>
             </label>
           </div>
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Header Text</label>
-            <input type="text" value={settings.headerText || ''} onChange={e => update('headerText', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none" />
+            <input type="text" value={settings.headerText || ''} onChange={e => update('headerText', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle" />
           </div>
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Footer Text</label>
-            <input type="text" value={settings.footerText || ''} onChange={e => update('footerText', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none" />
-          </div>
-          <div className="md:col-span-2">
-            <label className="block text-sm font-medium text-text-secondary mb-2">Background Image URL</label>
-            <input type="url" value={settings.backgroundImage || ''} onChange={e => update('backgroundImage', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-text-secondary mb-2">Background Opacity</label>
-            <input type="range" min="0" max="1" step="0.05" value={settings.backgroundOpacity} onChange={e => update('backgroundOpacity', parseFloat(e.target.value))} className="w-full" />
-            <p className="text-sm text-text-muted mt-1">{Math.round(settings.backgroundOpacity * 100)}%</p>
+            <input type="text" value={settings.footerText || ''} onChange={e => update('footerText', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle" />
           </div>
         </div>
       </div>
@@ -429,15 +803,15 @@ function SignatureSettingsForm({ settings, onChange }: { settings: any; onChange
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Name *</label>
-            <input type="text" value={settings.name} onChange={e => update('name', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none" />
+            <input type="text" value={settings.name} onChange={e => update('name', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle" />
           </div>
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Designation *</label>
-            <input type="text" value={settings.designation} onChange={e => update('designation', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none" />
+            <input type="text" value={settings.designation} onChange={e => update('designation', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle" />
           </div>
           <div className="md:col-span-2">
-            <label className="block text-sm font-medium text-text-secondary mb-2">Signature Image URL</label>
-            <input type="url" value={settings.signatureImage || ''} onChange={e => update('signatureImage', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none" />
+            <label className="block text-sm font-medium text-text-secondary mb-2">Signature Image URL (optional)</label>
+            <input type="url" value={settings.signatureImage || ''} onChange={e => update('signatureImage', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle" />
           </div>
           <div className="flex items-end">
             <label className="flex items-center gap-2 cursor-pointer">
@@ -446,7 +820,7 @@ function SignatureSettingsForm({ settings, onChange }: { settings: any; onChange
             </label>
           </div>
         </div>
-        <div className="md:col-span-2 mt-2">
+        <div className="md:col-span-2 mt-4">
           <CollapsibleSection
             title="Upload or draw a signature"
             summary={settings.signatureImage ? 'Signature image saved' : 'PNG/JPG/SVG upload or draw on canvas'}
@@ -463,22 +837,69 @@ function SignatureSettingsForm({ settings, onChange }: { settings: any; onChange
   )
 }
 
-function BrandingSettingsForm({ settings, onChange, themes, currentTheme, setTheme }: { settings: any; onChange: (partial: any) => void; themes: any[]; currentTheme: string; setTheme: (t: 'neumorphism' | 'maximalism' | 'minimalism') => void }) {
+const BRAND_PRESETS = [
+  { name: 'Indigo Glass', primary: '#4f46e5', secondary: '#0284c7', accent: '#e11d48' },
+  { name: 'UIC Navy', primary: '#1d3b8b', secondary: '#0ea5e9', accent: '#dc2626' },
+  { name: 'Emerald Slate', primary: '#059669', secondary: '#0d9488', accent: '#d97706' },
+  { name: 'Charcoal Gold', primary: '#334155', secondary: '#475569', accent: '#b45309' },
+]
+
+function BrandingSettingsForm({
+  settings,
+  defaults,
+  preferences,
+  onChange,
+  onUpdatePreferences,
+  themes,
+  currentTheme,
+  setTheme,
+}: {
+  settings: any
+  defaults: any
+  preferences: any
+  onChange: (partial: any) => void
+  onUpdatePreferences: (prefs: any) => void
+  themes: any[]
+  currentTheme: string
+  setTheme: (t: 'glassmorphism' | 'maximalism' | 'minimalism') => void
+}) {
   const update = (field: string, value: any) => onChange({ branding: { ...settings, [field]: value } })
+
+  const applyPreset = (preset: (typeof BRAND_PRESETS)[number]) => {
+    onChange({
+      branding: {
+        ...settings,
+        primaryColor: preset.primary,
+        secondaryColor: preset.secondary,
+        accentColor: preset.accent,
+      },
+    })
+  }
 
   return (
     <div className="space-y-6">
-      <div className="glass-elevated p-6 rounded-2xl border border-border-subtle">
-        <h3 className="text-lg font-semibold mb-6 flex items-center gap-2">
-          <Palette className="w-5 h-5" />
-          Theme & Appearance
-        </h3>
-        <div className="mb-6">
+      <div className="glass-elevated p-6 rounded-2xl border border-border-subtle space-y-6">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <h3 className="text-lg font-semibold flex items-center gap-2">
+            <Palette className="w-5 h-5" />
+            Theme &amp; Appearance
+          </h3>
+          <button
+            type="button"
+            onClick={() => onChange({ branding: defaultSettings.branding })}
+            className="glass-hover px-3 py-1.5 rounded-lg text-xs font-medium text-text-secondary border border-border-subtle"
+          >
+            Reset Brand Colors
+          </button>
+        </div>
+
+        <div>
           <label className="block text-sm font-medium text-text-secondary mb-3">Theme Preset</label>
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {themes.map(t => (
               <motion.button
                 key={t.id}
+                type="button"
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
                 onClick={() => { setTheme(t.id); update('theme', t.id) }}
@@ -500,37 +921,94 @@ function BrandingSettingsForm({ settings, onChange, themes, currentTheme, setThe
             ))}
           </div>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+
+        <div>
+          <label className="block text-sm font-medium text-text-secondary mb-2">Quick Color Swatches</label>
+          <div className="flex flex-wrap gap-2">
+            {BRAND_PRESETS.map((preset) => (
+              <button
+                key={preset.name}
+                type="button"
+                onClick={() => applyPreset(preset)}
+                className="glass-hover px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 border border-border-subtle"
+              >
+                <span className="flex items-center gap-1">
+                  <span className="w-3 h-3 rounded-full" style={{ backgroundColor: preset.primary }} />
+                  <span className="w-3 h-3 rounded-full" style={{ backgroundColor: preset.secondary }} />
+                </span>
+                {preset.name}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Primary Color</label>
-            <input type="color" value={settings.primaryColor} onChange={e => update('primaryColor', e.target.value)} className="w-full h-10 rounded-lg border border-border-subtle cursor-pointer" />
+            <div className="flex items-center gap-2">
+              <input type="color" value={settings.primaryColor} onChange={e => update('primaryColor', e.target.value)} className="w-12 h-10 rounded-lg border border-border-subtle cursor-pointer bg-transparent" />
+              <span className="font-mono text-xs text-text-muted uppercase">{settings.primaryColor}</span>
+            </div>
           </div>
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Secondary Color</label>
-            <input type="color" value={settings.secondaryColor} onChange={e => update('secondaryColor', e.target.value)} className="w-full h-10 rounded-lg border border-border-subtle cursor-pointer" />
+            <div className="flex items-center gap-2">
+              <input type="color" value={settings.secondaryColor} onChange={e => update('secondaryColor', e.target.value)} className="w-12 h-10 rounded-lg border border-border-subtle cursor-pointer bg-transparent" />
+              <span className="font-mono text-xs text-text-muted uppercase">{settings.secondaryColor}</span>
+            </div>
           </div>
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Accent Color</label>
-            <input type="color" value={settings.accentColor} onChange={e => update('accentColor', e.target.value)} className="w-full h-10 rounded-lg border border-border-subtle cursor-pointer" />
+            <div className="flex items-center gap-2">
+              <input type="color" value={settings.accentColor} onChange={e => update('accentColor', e.target.value)} className="w-12 h-10 rounded-lg border border-border-subtle cursor-pointer bg-transparent" />
+              <span className="font-mono text-xs text-text-muted uppercase">{settings.accentColor}</span>
+            </div>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-text-secondary mb-2">Font Family</label>
+            <select value={settings.fontFamily || 'Plus Jakarta Sans'} onChange={e => update('fontFamily', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle">
+              <option value="Plus Jakarta Sans">Plus Jakarta Sans</option>
+              <option value="Outfit">Outfit</option>
+              <option value="Manrope">Manrope</option>
+              <option value="DM Sans">DM Sans</option>
+              <option value="Georgia">Georgia Serif</option>
+            </select>
           </div>
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Border Radius</label>
-            <select value={settings.borderRadius} onChange={e => update('borderRadius', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none">
+            <select value={settings.borderRadius} onChange={e => update('borderRadius', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle">
               <option value="sm">Small (6px)</option>
               <option value="md">Medium (10px)</option>
               <option value="lg">Large (16px)</option>
               <option value="xl">Extra Large (24px)</option>
-              <option value="full">Full (Pill)</option>
+              <option value="full">Full (Rounded)</option>
             </select>
           </div>
         </div>
-        <div className="flex flex-wrap gap-4">
+
+        <div className="flex flex-wrap gap-6 pt-2">
           <label className="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" checked={settings.animationsEnabled} onChange={e => update('animationsEnabled', e.target.checked)} className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary" />
+            <input
+              type="checkbox"
+              checked={settings.animationsEnabled}
+              onChange={e => {
+                update('animationsEnabled', e.target.checked)
+                onUpdatePreferences({ animationsEnabled: e.target.checked })
+              }}
+              className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary"
+            />
             <span className="text-sm font-medium text-text-secondary">Enable Animations</span>
           </label>
           <label className="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" checked={settings.reducedMotion} onChange={e => update('reducedMotion', e.target.checked)} className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary" />
+            <input
+              type="checkbox"
+              checked={settings.reducedMotion}
+              onChange={e => {
+                update('reducedMotion', e.target.checked)
+                onUpdatePreferences({ reducedMotion: e.target.checked })
+              }}
+              className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary"
+            />
             <span className="text-sm font-medium text-text-secondary">Reduced Motion</span>
           </label>
         </div>
@@ -539,19 +1017,35 @@ function BrandingSettingsForm({ settings, onChange, themes, currentTheme, setThe
       <div className="glass-elevated p-6 rounded-2xl border border-border-subtle">
         <h3 className="text-lg font-semibold mb-6 flex items-center gap-2">
           <Globe className="w-5 h-5" />
-          Language & Regional
+          Language &amp; Regional
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Language</label>
-            <select value={settings.language} onChange={e => update('language', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none">
+            <select
+              value={defaults?.language || preferences?.language || 'en'}
+              onChange={e => {
+                const lang = e.target.value === 'ar' ? 'ar' : 'en'
+                onChange({ defaults: { ...defaults, language: lang, rtlEnabled: lang === 'ar' ? true : defaults?.rtlEnabled } })
+                onUpdatePreferences({ language: lang, rtlEnabled: lang === 'ar' ? true : preferences?.rtlEnabled })
+              }}
+              className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle"
+            >
               <option value="en">English</option>
               <option value="ar">Arabic (العربية)</option>
             </select>
           </div>
           <div className="flex items-end">
             <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={settings.rtlEnabled} onChange={e => update('rtlEnabled', e.target.checked)} className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary" />
+              <input
+                type="checkbox"
+                checked={Boolean(defaults?.rtlEnabled || preferences?.rtlEnabled)}
+                onChange={e => {
+                  onChange({ defaults: { ...defaults, rtlEnabled: e.target.checked } })
+                  onUpdatePreferences({ rtlEnabled: e.target.checked })
+                }}
+                className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary"
+              />
               <span className="text-sm font-medium text-text-secondary">Enable RTL Layout</span>
             </label>
           </div>
@@ -614,18 +1108,26 @@ function NumberingSettingsForm({ settings, onChange }: { settings: any; onChange
 
 function DefaultsSettingsForm({
   settings,
+  preferences,
   onChange,
+  onUpdatePreferences,
   onExport,
   onImport,
   onClear,
 }: {
   settings: any
+  preferences: any
   onChange: (partial: any) => void
+  onUpdatePreferences: (prefs: any) => void
   onExport: () => void
   onImport: () => void
   onClear: () => void
 }) {
   const update = (field: string, value: any) => onChange({ defaults: { ...settings, [field]: value } })
+  const autoSaveDrafts = preferences?.autoSaveDrafts !== false
+  const autoPreviewOnSave = preferences?.autoPreviewOnSave !== false
+  const saveShortcut: SaveShortcutOption = preferences?.saveShortcut || 'ctrl+s'
+  const previewShortcut: PreviewShortcutOption = preferences?.previewShortcut || 'ctrl+p'
 
   return (
     <div className="space-y-6">
@@ -664,6 +1166,79 @@ function DefaultsSettingsForm({
           <div>
             <label className="block text-sm font-medium text-text-secondary mb-2">Validity (Days)</label>
             <input type="number" value={settings.validityDays} onChange={e => update('validityDays', parseInt(e.target.value))} min="1" max="365" className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none" />
+          </div>
+        </div>
+      </div>
+
+      <div className="glass-elevated p-6 rounded-2xl border border-border-subtle">
+        <h3 className="text-lg font-semibold mb-2 flex items-center gap-2">
+          <Keyboard className="w-5 h-5" />
+          Drafts &amp; Keyboard Shortcuts
+        </h3>
+        <p className="text-sm text-text-muted mb-5">
+          Automatically preserve unsaved quotations as drafts and configure save/preview keyboard shortcuts.
+        </p>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
+          <label className="flex items-start gap-3 p-3.5 rounded-xl border border-border-subtle bg-bg-secondary/40 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoSaveDrafts}
+              onChange={(e) => onUpdatePreferences({ autoSaveDrafts: e.target.checked })}
+              className="w-4 h-4 mt-0.5 rounded border-border-default text-primary focus:ring-primary"
+            />
+            <div>
+              <p className="text-sm font-medium text-text-primary">Auto-save unsaved quotes as Draft</p>
+              <p className="text-xs text-text-muted mt-0.5">
+                Saves in-progress edits automatically so nothing is lost when navigating away.
+              </p>
+            </div>
+          </label>
+
+          <label className="flex items-start gap-3 p-3.5 rounded-xl border border-border-subtle bg-bg-secondary/40 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoPreviewOnSave}
+              onChange={(e) => onUpdatePreferences({ autoPreviewOnSave: e.target.checked })}
+              className="w-4 h-4 mt-0.5 rounded border-border-default text-primary focus:ring-primary"
+            />
+            <div>
+              <p className="text-sm font-medium text-text-primary">Auto-open Preview on Save shortcut</p>
+              <p className="text-xs text-text-muted mt-0.5">
+                Pressing your Save shortcut saves the quotation and opens Document Preview immediately.
+              </p>
+            </div>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-sm font-medium text-text-secondary mb-2">Save Quote Shortcut</label>
+            <select
+              value={saveShortcut}
+              onChange={(e) => onUpdatePreferences({ saveShortcut: e.target.value as SaveShortcutOption })}
+              className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle"
+            >
+              {SAVE_SHORTCUT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label} — {opt.hint}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-text-secondary mb-2">Preview Document Shortcut</label>
+            <select
+              value={previewShortcut}
+              onChange={(e) => onUpdatePreferences({ previewShortcut: e.target.value as PreviewShortcutOption })}
+              className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle"
+            >
+              {PREVIEW_SHORTCUT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label} — {opt.hint}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
       </div>

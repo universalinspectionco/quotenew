@@ -203,7 +203,7 @@ function createMainWindow() {
   mainWindow.setMenuBarVisibility(false)
 
   if (isDev) {
-    mainWindow.loadURL('http://localhost:1420')
+    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL || 'http://localhost:3000')
     mainWindow.webContents.openDevTools({ mode: 'detach' })
   } else {
     mainWindow.loadFile(indexHtml)

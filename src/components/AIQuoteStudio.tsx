@@ -3,166 +3,210 @@
 import { motion, AnimatePresence } from 'motion/react'
 import { useState, useRef, useEffect } from 'react'
 import {
-  Sparkles, Plus, Check, Loader2, Zap, Brain, MessageSquare,
+  Sparkles,
+  Plus,
+  Check,
+  Loader2,
+  Zap,
+  Brain,
+  MessageSquare,
+  LogIn,
 } from 'lucide-react'
 import { useStore } from '@/services/store'
+import { useGoogleAuth } from '@/hooks/useGoogleAuth'
+import { requestAIQuote } from '@/services/aiClient'
 import { generateId } from '@/utils/formatters'
+import { defaultPdfHeading, DEFAULT_CLIENT_PROVISIONS, DEFAULT_SCOPE_OF_WORK } from '@/utils/uicFormats'
+import type { AIQuoteResponse } from '@/types'
 
 const examplePrompts = [
-  'Create a standard quotation for HVAC maintenance services for a commercial building',
-  'Generate a valve quotation for oil & gas pipeline project with 20 line items',
-  'Quote for annual maintenance contract (AMC) for fire protection systems',
-  'Create quotation for instrumentation calibration services for a refinery',
-  'Generate a quotation for mechanical rotating equipment overhaul',
+  'Create a standard quotation for pressure gauge and transmitter calibration services',
+  'Generate a valve hydro test quotation for oil & gas pipeline project (2" to 12" Class 150/300)',
+  'Quote for annual inspection and certification of lifting gear and pressure vessels',
+  'Create quotation for safety relief valve (PSV) testing and calibration for a refinery',
+  'Generate a quotation for hydrostatic piping and flange testing services',
 ]
 
 export function AIQuoteStudio() {
-  const { settings, addQuotation, aiQuoteResponse, setAIQuoteResponse, addToast } = useStore()
+  const {
+    settings,
+    addQuotation,
+    aiQuoteResponse,
+    setAIQuoteResponse,
+    addToast,
+    nextQuoteNumber,
+    setSelectedQuote,
+    setView,
+  } = useStore()
+  const { user, signingIn, signInWithGoogle, getIdToken } = useGoogleAuth()
   const [prompt, setPrompt] = useState('')
+  const [preferredType, setPreferredType] = useState<'auto' | 'standard' | 'valve'>('auto')
   const [isGenerating, setIsGenerating] = useState(false)
-  const [history, setHistory] = useState<Array<{ id: string; prompt: string; response: any; timestamp: Date }>>([])
+  const [history, setHistory] = useState<
+    Array<{ id: string; prompt: string; response: (AIQuoteResponse & { error?: string }) | null; timestamp: Date }>
+  >([])
   const [selectedExample, setSelectedExample] = useState<string | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }
-
   useEffect(() => {
-    scrollToBottom()
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [history, aiQuoteResponse])
 
   const handleGenerate = async () => {
     if (!prompt.trim() || isGenerating) return
 
-    const currentPrompt = prompt
+    let token = await getIdToken()
+    if (!token) {
+      const signedIn = await signInWithGoogle()
+      if (!signedIn) return
+      token = await signedIn.getIdToken()
+    }
+    if (!token) return
+
+    const currentPrompt = prompt.trim()
+    const historyId = generateId()
     setPrompt('')
     setIsGenerating(true)
 
-    setHistory(prev => [...prev, { id: generateId(), prompt: currentPrompt, response: null, timestamp: new Date() }])
+    setHistory((prev) => [
+      ...prev,
+      { id: historyId, prompt: currentPrompt, response: null, timestamp: new Date() },
+    ])
 
     try {
-      const response = await generateWithAI(currentPrompt)
-      setHistory(prev => prev.map(h => h.prompt === currentPrompt && !h.response ? { ...h, response } : h))
+      const response = await requestAIQuote(token, {
+        prompt: currentPrompt,
+        quoteType: preferredType === 'auto' ? undefined : preferredType,
+      })
+      setHistory((prev) =>
+        prev.map((h) => (h.id === historyId ? { ...h, response } : h)),
+      )
       setAIQuoteResponse(response)
-      addToast({ type: 'success', title: 'AI Generated', message: 'Quotation items created successfully' })
+      addToast({
+        type: 'success',
+        title: 'AI Generated',
+        message: `Created ${response.items?.length || 0} line items (Gemini Auto)`,
+      })
     } catch (error) {
-      setHistory(prev => prev.map(h => h.prompt === currentPrompt && !h.response ? { ...h, response: { error: 'Failed to generate' } } : h))
-      addToast({ type: 'error', title: 'Generation Failed', message: 'Unable to generate quotation. Please try again.' })
+      const message = error instanceof Error ? error.message : 'Failed to generate quotation'
+      setHistory((prev) =>
+        prev.map((h) =>
+          h.id === historyId
+            ? { ...h, response: { items: [], confidence: 0, error: message } }
+            : h,
+        ),
+      )
+      addToast({
+        type: 'error',
+        title: 'Generation Failed',
+        message,
+      })
     } finally {
       setIsGenerating(false)
     }
   }
 
-  const generateWithAI = async (userPrompt: string) => {
-    await new Promise(resolve => setTimeout(resolve, 2000))
-
-    const itemCount = Math.floor(Math.random() * 8) + 5
-    const items = Array.from({ length: itemCount }, (_, i) => ({
-      description: generateDescription(userPrompt, i),
-      quantity: Math.floor(Math.random() * 10) + 1,
-      unit: ['PCS', 'SET', 'MTR', 'HR', 'DAY'][Math.floor(Math.random() * 5)],
-      rate: Math.floor(Math.random() * 5000) + 500,
-      taxRate: settings.defaults.taxRate,
-    }))
-
-    return {
-      items,
-      notes: `Generated based on: "${userPrompt}". Please review all items, quantities, and rates before saving.`,
-      terms: settings.defaults.paymentTerms,
-      confidence: Math.floor(Math.random() * 20) + 80,
-    }
-  }
-
-  const generateDescription = (_prompt: string, index: number) => {
-    const templates = [
-      'Supply and installation of ',
-      'Annual maintenance of ',
-      'Calibration and testing of ',
-      'Inspection and certification of ',
-      'Repair and overhaul of ',
-      'Supply of spare parts for ',
-      'Engineering services for ',
-      'Commissioning and startup of ',
-    ]
-    const subjects = [
-      'control valves', 'pressure transmitters', 'flow meters', 'temperature sensors',
-      'safety relief valves', 'actuators', 'positioners', 'solenoid valves',
-      'fire detection panels', 'gas detection systems', 'emergency shutdown systems',
-      'HVAC units', 'pump assemblies', 'compressor packages', 'heat exchangers',
-    ]
-    return templates[index % templates.length] + subjects[(index * 3) % subjects.length]
-  }
-
   const applyAIResponse = () => {
     if (!aiQuoteResponse) return
 
-    const items = aiQuoteResponse.items.map(item => ({
-      ...item,
-      id: generateId(),
-      amount: item.quantity * item.rate,
-      taxAmount: (item.quantity * item.rate * (item.taxRate || settings.defaults.taxRate)) / 100,
-    }))
+    const vatRate = settings.defaults.taxRate || 15
+    const quoteType = aiQuoteResponse.quoteType === 'valve' ? 'valve' : 'standard'
+    const items = (aiQuoteResponse.items || []).map((item, idx) => {
+      const quantity = Number(item.quantity) || 1
+      const rate = Number(item.rate) || 0
+      const amount = Math.round((quantity * rate + Number.EPSILON) * 100) / 100
+      return {
+        id: generateId(),
+        sNo: idx + 1,
+        description: item.description,
+        quantity,
+        unit: item.unit || 'PCS',
+        rate,
+        amount,
+        taxRate: vatRate,
+        taxAmount: Math.round(((amount * vatRate) / 100 + Number.EPSILON) * 100) / 100,
+        sizeInch: item.sizeInch || '',
+        classRating: item.classRating || '',
+        remarks: item.remarks || '',
+        rateSource: 'manual' as const,
+      }
+    })
 
-    const subtotal = items.reduce((sum, item) => sum + item.quantity * item.rate, 0)
-    const tax = items.reduce((sum, item) => sum + item.taxAmount, 0)
+    const subtotal = Math.round((items.reduce((sum, item) => sum + item.amount, 0) + Number.EPSILON) * 100) / 100
+    const tax = Math.round(((subtotal * vatRate) / 100 + Number.EPSILON) * 100) / 100
+    const id = generateId()
 
-    const newQuote = {
-      type: 'standard' as const,
-      quoteNumber: `UIC-Q-${String(Date.now()).slice(-4)}`,
+    addQuotation({
+      id,
+      type: quoteType,
+      pdfHeading: defaultPdfHeading(quoteType),
+      quoteNumber: nextQuoteNumber(),
       date: new Date().toISOString().split('T')[0],
-      client: { id: '', name: '', email: '', phone: '', address: '', gstNumber: '', company: '', contactPerson: '' },
+      client: {
+        id: '',
+        name: '',
+        email: '',
+        phone: '',
+        address: '',
+        vatNumber: '',
+        company: '',
+        contactPerson: '',
+      },
       items,
       notes: aiQuoteResponse.notes || '',
       terms: aiQuoteResponse.terms || settings.defaults.paymentTerms,
       subtotal,
       tax,
-      total: subtotal + tax,
-      status: 'draft' as const,
+      total: Math.round((subtotal + tax + Number.EPSILON) * 100) / 100,
+      status: 'draft',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       serialNumber: '',
       annexurePages: [],
-      title: 'Hydro Test Services',
+      title: aiQuoteResponse.title || (quoteType === 'valve' ? 'Hydro Test Services' : 'Inspection Services'),
       attnTo: '',
       ref: '',
       poNumber: '',
       location: '',
-      project: '',
+      project: aiQuoteResponse.project || '',
       introParagraph: 'We are pleased to submit our quotation for the following services:',
       vatNote: '15% VAT will be charged extra as per KSA regulations.',
-      scopeOfWork: [],
-      clientProvisions: [],
-      closingNote: 'We look forward to your favorable response and remain available for any clarifications.',
-      statusTracking: 'Draft' as const,
+      scopeOfWork:
+        Array.isArray(aiQuoteResponse.scopeOfWork) && aiQuoteResponse.scopeOfWork.length > 0
+          ? aiQuoteResponse.scopeOfWork
+          : [...DEFAULT_SCOPE_OF_WORK],
+      clientProvisions: [...DEFAULT_CLIENT_PROVISIONS],
+      closingNote:
+        'We hope that our proposal, terms, and conditions are very genuine & meeting your requirements.\nPlease issue the Purchase Order and arrange for the schedule to perform the services.',
+      statusTracking: 'Draft',
       via: 'Email',
       clientCode: '',
-      svc: 'Valve Test',
+      svc: quoteType === 'valve' ? 'Valve Test' : 'Inspection',
       dept: '',
       spDept: '',
       showRm: false,
-      signatureOption: 'none' as const,
+      signatureOption: 'none',
       sub: '',
       revised: false,
-      rateNote: '',
+      rateNote: quoteType === 'valve' ? '(Pass or Fail)' : '',
       showTot: false,
       delivery: '',
       service: '',
       intro: '',
-      vat: 15,
+      vat: vatRate,
       closing: '',
       sign: false,
       isNew: false,
-    }
+    })
 
-    addQuotation({ ...newQuote, id: generateId() })
     setAIQuoteResponse(null)
-    addToast({ type: 'success', title: 'Quotation Created', message: 'AI-generated quotation added to your quotes' })
-  }
-
-  const useExample = (example: string) => {
-    setPrompt(example)
-    setSelectedExample(example)
+    setSelectedQuote(id)
+    setView('editor')
+    addToast({
+      type: 'success',
+      title: 'Draft Quotation Created',
+      message: 'Opened in Quote Editor — add Company Name before exporting',
+    })
   }
 
   return (
@@ -176,52 +220,94 @@ export function AIQuoteStudio() {
           <h1 className="text-2xl md:text-3xl font-bold bg-gradient-to-r from-text-primary to-text-secondary bg-clip-text text-transparent">
             AI Quote Studio
           </h1>
-          <p className="text-text-muted mt-1">Generate professional quotations instantly with Gemini AI</p>
+          <p className="text-text-muted mt-1">
+            Draft UIC quotations with Gemini AI through your Google account
+          </p>
         </div>
         <div className="flex items-center gap-2">
-          <div className="glass-hover px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2 text-primary">
-            <Zap className="w-4 h-4" />
-            Powered by Gemini
-          </div>
+          {user ? (
+            <div className="glass-hover px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 text-primary border border-primary/25">
+              <Zap className="w-4 h-4" />
+              <span>Gemini Auto · {user.email}</span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void signInWithGoogle()}
+              disabled={signingIn}
+              className="px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 bg-primary text-white hover:bg-primary-hover"
+            >
+              <LogIn className="w-4 h-4" />
+              {signingIn ? 'Signing in...' : 'Sign in with Google'}
+            </button>
+          )}
         </div>
       </motion.div>
 
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex flex-col lg:flex-row overflow-hidden rounded-2xl border border-border-subtle">
         <motion.div
           initial={{ opacity: 0, x: -20 }}
           animate={{ opacity: 1, x: 0 }}
-          className="w-full lg:w-1/2 glass-elevated border-r border-border-subtle flex flex-col overflow-hidden"
+          className="w-full lg:w-1/2 glass-elevated border-b lg:border-b-0 lg:border-r border-border-subtle flex flex-col overflow-y-auto"
         >
-          <div className="p-4 border-b border-border-subtle">
+          <div className="p-4 border-b border-border-subtle flex items-center justify-between gap-2">
             <h3 className="font-semibold text-text-primary flex items-center gap-2">
               <Brain className="w-5 h-5" />
               Generate Quotation
             </h3>
+            <div className="flex items-center gap-1">
+              {(['auto', 'standard', 'valve'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setPreferredType(t)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                    preferredType === t
+                      ? 'bg-primary text-white'
+                      : 'glass-hover text-text-secondary'
+                  }`}
+                >
+                  {t === 'auto' ? 'Auto' : t === 'valve' ? 'Valve' : 'Standard'}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flex-1 flex flex-col p-4">
-            <div className="mb-6">
-              <label className="block text-sm font-medium text-text-secondary mb-2">Describe what you need</label>
+            <div className="mb-5">
+              <label className="block text-sm font-medium text-text-secondary mb-2">
+                Describe what you need
+              </label>
               <textarea
                 value={prompt}
-                onChange={e => { setPrompt(e.target.value); setSelectedExample(null) }}
-                placeholder="e.g., Create a valve quotation for oil & gas pipeline project with 15 line items including control valves, safety valves, and actuators..."
+                onChange={(e) => {
+                  setPrompt(e.target.value)
+                  setSelectedExample(null)
+                }}
+                placeholder="e.g., Hydrostatic test quotation for 40 gate and ball valves (2 inch to 10 inch Class 150/300) at Jubail plant..."
                 rows={4}
-                className="w-full glass-hover px-4 py-3 rounded-xl text-sm focus-ring bg-transparent border-none resize-none"
+                className="w-full glass-hover px-4 py-3 rounded-xl text-sm focus-ring bg-bg-secondary/60 border border-border-subtle resize-none"
               />
-              <p className="text-xs text-text-muted mt-2">Be specific about industry, item types, quantities, and any special requirements.</p>
+              <p className="text-xs text-text-muted mt-2">
+                Include equipment types, sizes/classes, quantities, or site requirements.
+              </p>
             </div>
 
-            <div className="mb-6">
-              <label className="block text-sm font-medium text-text-secondary mb-2">Quick Examples</label>
+            <div className="mb-5">
+              <label className="block text-sm font-medium text-text-secondary mb-2">
+                Quick Examples
+              </label>
               <div className="flex flex-wrap gap-2">
                 {examplePrompts.map((ex, i) => (
                   <motion.button
                     key={i}
                     whileHover={{ scale: 1.02 }}
                     whileTap={{ scale: 0.98 }}
-                    onClick={() => useExample(ex)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                    onClick={() => {
+                      setPrompt(ex)
+                      setSelectedExample(ex)
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium text-left transition-all ${
                       selectedExample === ex
                         ? 'bg-primary text-white shadow-glow'
                         : 'glass-hover text-text-secondary'
@@ -236,19 +322,19 @@ export function AIQuoteStudio() {
             <motion.button
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
-              onClick={handleGenerate}
+              onClick={() => void handleGenerate()}
               disabled={!prompt.trim() || isGenerating}
               className="w-full py-3 rounded-xl font-medium flex items-center justify-center gap-2 bg-primary text-white hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isGenerating ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin" />
-                  Generating...
+                  Generating with Gemini Auto...
                 </>
               ) : (
                 <>
                   <Sparkles className="w-5 h-5" />
-                  Generate with AI
+                  {user ? 'Generate with Gemini' : 'Sign in with Google & Generate'}
                 </>
               )}
             </motion.button>
@@ -257,18 +343,19 @@ export function AIQuoteStudio() {
               <motion.div
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="mt-6 p-4 glass-hover rounded-xl border border-border-subtle bg-primary/10"
+                className="mt-5 p-4 glass-hover rounded-xl border border-primary/30 bg-primary/10"
               >
-                <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center justify-between mb-2">
                   <h4 className="font-semibold text-text-primary flex items-center gap-2">
                     <Check className="w-4 h-4 text-success" />
-                    AI Generated {aiQuoteResponse.items.length} Items
+                    Generated {aiQuoteResponse.items.length} Items (
+                    {aiQuoteResponse.quoteType === 'valve' ? 'Valve' : 'Standard'})
                   </h4>
-                  <span className="text-xs font-medium px-2 py-1 rounded-full bg-success/20 text-success">
+                  <span className="text-xs font-medium px-2 py-0.5 rounded-md bg-success/20 text-success">
                     {aiQuoteResponse.confidence}% Confidence
                   </span>
                 </div>
-                <p className="text-sm text-text-muted mb-4">{aiQuoteResponse.notes}</p>
+                <p className="text-xs text-text-muted mb-3">{aiQuoteResponse.notes}</p>
                 <motion.button
                   whileHover={{ scale: 1.02 }}
                   whileTap={{ scale: 0.98 }}
@@ -276,7 +363,7 @@ export function AIQuoteStudio() {
                   className="w-full py-2 rounded-lg font-medium bg-primary text-white hover:bg-primary-hover flex items-center justify-center gap-2"
                 >
                   <Plus className="w-4 h-4" />
-                  Apply & Create Quotation
+                  Open as Draft in Quote Editor
                 </motion.button>
               </motion.div>
             )}
@@ -298,51 +385,63 @@ export function AIQuoteStudio() {
           <div className="flex-1 overflow-y-auto p-4">
             <AnimatePresence mode="popLayout">
               {history.length > 0 ? (
-                history.slice().reverse().map((entry, index) => (
-                  <motion.div
-                    key={entry.id}
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -20 }}
-                    transition={{ delay: index * 0.03 }}
-                    className="glass-hover p-4 rounded-xl border border-border-subtle mb-3"
-                  >
-                    <div className="flex items-start justify-between gap-4 mb-3">
-                      <div className="flex-1 min-w-0">
-                        <p className="font-medium text-text-primary mb-1">{entry.prompt}</p>
-                        <p className="text-xs text-text-muted">{entry.timestamp.toLocaleString()}</p>
+                history
+                  .slice()
+                  .reverse()
+                  .map((entry, index) => (
+                    <motion.div
+                      key={entry.id}
+                      initial={{ opacity: 0, y: 20 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -20 }}
+                      transition={{ delay: index * 0.03 }}
+                      className="glass-hover p-4 rounded-xl border border-border-subtle mb-3"
+                    >
+                      <div className="flex items-start justify-between gap-4 mb-3">
+                        <div className="flex-1 min-w-0">
+                          <p className="font-medium text-text-primary mb-1">{entry.prompt}</p>
+                          <p className="text-xs text-text-muted">{entry.timestamp.toLocaleString()}</p>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {entry.response && !entry.response.error && (
+                            <span className="text-xs font-medium px-2 py-0.5 rounded-md bg-success/20 text-success">
+                              {entry.response.items.length} items
+                            </span>
+                          )}
+                          {entry.response?.error && (
+                            <span className="text-xs font-medium px-2 py-0.5 rounded-md bg-error/20 text-error">
+                              Failed
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1">
-                        {entry.response && !entry.response.error && (
-                          <span className="text-xs font-medium px-2 py-1 rounded-full bg-success/20 text-success">
-                            {entry.response.items.length} items
-                          </span>
-                        )}
-                        {entry.response?.error && (
-                          <span className="text-xs font-medium px-2 py-1 rounded-full bg-error/20 text-error">
-                            Failed
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    {entry.response && !entry.response.error && (
-                      <div className="space-y-2 max-h-40 overflow-y-auto">
-                        {entry.response.items.slice(0, 5).map((item: any, i: number) => (
-                          <div key={i} className="flex items-center justify-between text-sm p-2 glass rounded-lg">
-                            <span className="text-text-secondary truncate max-w-[200px]">{item.description}</span>
-                            <span className="text-text-primary font-mono">{item.quantity} x {item.unit} @ {item.rate}</span>
-                          </div>
-                        ))}
-                        {entry.response.items.length > 5 && (
-                          <p className="text-xs text-text-muted text-center">+ {entry.response.items.length - 5} more items</p>
-                        )}
-                      </div>
-                    )}
-                    {entry.response?.error && (
-                      <p className="text-sm text-error">Failed to generate. Please try a different prompt.</p>
-                    )}
-                  </motion.div>
-                ))
+                      {entry.response && !entry.response.error && (
+                        <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                          {entry.response.items.slice(0, 5).map((item, i) => (
+                            <div
+                              key={i}
+                              className="flex items-center justify-between text-xs p-2 glass rounded-lg gap-2"
+                            >
+                              <span className="text-text-secondary truncate flex-1">
+                                {item.description}
+                              </span>
+                              <span className="text-text-primary font-mono shrink-0">
+                                {item.quantity} × {item.unit} @ {item.rate} SAR
+                              </span>
+                            </div>
+                          ))}
+                          {entry.response.items.length > 5 && (
+                            <p className="text-xs text-text-muted text-center">
+                              + {entry.response.items.length - 5} more items
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      {entry.response?.error && (
+                        <p className="text-sm text-error">{entry.response.error}</p>
+                      )}
+                    </motion.div>
+                  ))
               ) : (
                 <motion.div
                   initial={{ opacity: 0 }}
@@ -350,8 +449,12 @@ export function AIQuoteStudio() {
                   className="h-full flex flex-col items-center justify-center text-center text-text-muted"
                 >
                   <Brain className="w-16 h-16 opacity-20 mb-4" />
-                  <h4 className="text-lg font-medium text-text-secondary mb-2">No generation history yet</h4>
-                  <p className="text-sm">Describe a quotation above and click Generate to see your history here</p>
+                  <h4 className="text-lg font-medium text-text-secondary mb-2">
+                    No generation history yet
+                  </h4>
+                  <p className="text-sm max-w-sm">
+                    Sign in with Google and describe a quotation on the left to generate real SAR line items with Gemini.
+                  </p>
                 </motion.div>
               )}
             </AnimatePresence>

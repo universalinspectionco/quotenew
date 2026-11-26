@@ -1,44 +1,49 @@
 "use client"
 
 import { motion, AnimatePresence } from 'motion/react'
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useMemo } from 'react'
 import {
   Search,
-  Sun,
-  Moon,
   User,
   Menu,
   ChevronDown,
-  Download,
-  Upload,
   RotateCcw,
-  Zap,
+  Palette,
   Keyboard,
   Settings,
   Minimize,
   Maximize,
   X,
+  FileText,
+  Database,
+  LogIn,
+  LogOut,
+  Sparkles,
 } from 'lucide-react'
 import { useStore } from '@/services/store'
 import { useTheme } from '@/hooks/useTheme'
+import { useGoogleAuth } from '@/hooks/useGoogleAuth'
 
 export function Header() {
-  const { currentView, setView, addToast } = useStore()
+  const { currentView, setView, quotations, priceBook, setSelectedQuote } = useStore()
   const { theme, setTheme, themes } = useTheme()
+  const { user, signingIn, signInWithGoogle, signOutUser } = useGoogleAuth()
   const [searchQuery, setSearchQuery] = useState('')
+  const [searchFocused, setSearchFocused] = useState(false)
   const [showThemePicker, setShowThemePicker] = useState(false)
   const [showUserMenu, setShowUserMenu] = useState(false)
   const themePickerRef = useRef<HTMLDivElement>(null)
   const userMenuRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLDivElement>(null)
+
+  const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI)
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-        e.preventDefault()
-      }
       if (e.key === 'Escape') {
         setShowThemePicker(false)
         setShowUserMenu(false)
+        setSearchFocused(false)
       }
     }
     document.addEventListener('keydown', handleKeyDown)
@@ -52,6 +57,9 @@ export function Header() {
       }
       if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
         setShowUserMenu(false)
+      }
+      if (searchRef.current && !searchRef.current.contains(e.target as Node)) {
+        setSearchFocused(false)
       }
     }
     document.addEventListener('mousedown', handleClickOutside)
@@ -69,40 +77,48 @@ export function Header() {
     diagnostics: 'Diagnostics',
   }
 
-  const toggleTheme = () => {
-    const currentIndex = themes.findIndex((t) => t.id === theme)
-    const nextIndex = (currentIndex + 1) % themes.length
-    setTheme(themes[nextIndex].id)
-  }
+  const quickResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return { quotes: [], items: [] }
+    const matchingQuotes = quotations
+      .filter(
+        (quote) =>
+          quote.quoteNumber.toLowerCase().includes(q) ||
+          (quote.client?.company || '').toLowerCase().includes(q) ||
+          (quote.client?.name || '').toLowerCase().includes(q) ||
+          (quote.location || '').toLowerCase().includes(q) ||
+          (quote.project || '').toLowerCase().includes(q),
+      )
+      .slice(0, 4)
+    const matchingItems = priceBook
+      .filter(
+        (item) =>
+          item.description.toLowerCase().includes(q) ||
+          item.category.toLowerCase().includes(q),
+      )
+      .slice(0, 4)
+    return { quotes: matchingQuotes, items: matchingItems }
+  }, [searchQuery, quotations, priceBook])
 
-  const handleExport = async () => {
-    addToast({ type: 'info', title: 'Export Started', message: 'Preparing data export...' })
-  }
-
-  const handleImport = async () => {
-    addToast({ type: 'info', title: 'Import Ready', message: 'Select file to import...' })
-  }
+  const activeThemeMeta = themes.find((t) => t.id === theme) || themes[0]
 
   const handleMinimize = () => {
-    if (typeof window !== 'undefined' && window.electronAPI) {
-      window.electronAPI.minimize()
-    }
+    window.electronAPI?.minimize()
   }
 
   const handleMaximize = () => {
-    if (typeof window !== 'undefined' && window.electronAPI) {
-      window.electronAPI.maximize()
-    }
+    window.electronAPI?.maximize()
   }
 
   const handleClose = () => {
-    if (typeof window !== 'undefined' && window.electronAPI) {
-      window.electronAPI.close()
-    }
+    window.electronAPI?.close()
   }
 
   return (
-    <header className="glass-elevated h-16 flex items-center justify-between px-4 md:px-6 border-b border-border-subtle" style={{ paddingRight: 140 }}>
+    <header
+      className="glass-elevated h-16 flex items-center justify-between px-4 md:px-6 border-b border-border-subtle relative z-30"
+      style={isElectron ? { paddingRight: 140 } : undefined}
+    >
       <div className="flex items-center gap-4 flex-1 max-w-xl">
         <motion.button
           onClick={() => setView('dashboard')}
@@ -114,26 +130,113 @@ export function Header() {
           <Menu className="w-5 h-5" />
         </motion.button>
 
-        <div className="relative flex-1 max-w-md hidden sm:block">
+        <div className="relative flex-1 max-w-md hidden sm:block" ref={searchRef}>
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted" />
           <input
             type="search"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onFocus={() => setSearchFocused(true)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value)
+              setSearchFocused(true)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && quickResults.quotes[0]) {
+                setSelectedQuote(quickResults.quotes[0].id)
+                setView('editor')
+                setSearchQuery('')
+                setSearchFocused(false)
+              }
+            }}
             placeholder="Search quotes, clients, items... (⌘K)"
-            className="w-full glass-hover pl-10 pr-4 py-2 rounded-xl text-sm focus-ring transition-all"
+            className="w-full glass-hover pl-10 pr-16 py-2 rounded-xl text-sm focus-ring transition-all border border-border-subtle bg-bg-secondary/70"
             aria-label="Search"
           />
-          <kbd className="absolute right-3 top-1/2 -translate-y-1/2 hidden md:flex items-center gap-1 px-2 py-0.5 rounded bg-bg-secondary text-xs text-text-muted font-mono">
-            <Keyboard className="w-4 h-4" />K
+          <kbd className="absolute right-3 top-1/2 -translate-y-1/2 hidden md:flex items-center gap-1 px-1.5 py-0.5 rounded bg-bg-secondary text-xs text-text-muted font-mono border border-border-subtle">
+            <Keyboard className="w-3.5 h-3.5" />K
           </kbd>
+
+          <AnimatePresence>
+            {searchFocused && searchQuery.trim().length > 0 && (
+              <motion.div
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                className="absolute left-0 right-0 top-full mt-2 glass-elevated rounded-xl p-2 shadow-elevated border border-border-default z-[100] max-h-80 overflow-y-auto"
+              >
+                {quickResults.quotes.length === 0 && quickResults.items.length === 0 ? (
+                  <p className="px-3 py-4 text-xs text-text-muted text-center">
+                    No matching quotations or price book items
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {quickResults.quotes.length > 0 && (
+                      <div>
+                        <p className="px-2 py-1 text-[10px] font-semibold text-text-muted uppercase tracking-wider">
+                          Quotations
+                        </p>
+                        {quickResults.quotes.map((q) => (
+                          <button
+                            key={q.id}
+                            onClick={() => {
+                              setSelectedQuote(q.id)
+                              setView('editor')
+                              setSearchQuery('')
+                              setSearchFocused(false)
+                            }}
+                            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-bg-tertiary transition-colors"
+                          >
+                            <FileText className="w-4 h-4 text-primary shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-semibold text-text-primary truncate">
+                                {q.quoteNumber} · {q.client?.company || q.client?.name || 'Company'}
+                              </p>
+                              <p className="text-[11px] text-text-muted truncate">
+                                {q.project || q.location || q.date}
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {quickResults.items.length > 0 && (
+                      <div>
+                        <p className="px-2 py-1 text-[10px] font-semibold text-text-muted uppercase tracking-wider">
+                          Price Book
+                        </p>
+                        {quickResults.items.map((item) => (
+                          <button
+                            key={item.id}
+                            onClick={() => {
+                              setView('pricebook')
+                              setSearchQuery('')
+                              setSearchFocused(false)
+                            }}
+                            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-bg-tertiary transition-colors"
+                          >
+                            <Database className="w-4 h-4 text-secondary shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-medium text-text-primary truncate">{item.description}</p>
+                              <p className="text-[11px] text-text-muted truncate">
+                                {item.category} · {item.rate.toFixed(2)} SAR
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
 
         <motion.div
           animate={{ opacity: currentView !== 'dashboard' ? 1 : 0, width: currentView !== 'dashboard' ? 'auto' : 0 }}
           className="hidden md:flex items-center gap-2 overflow-hidden"
         >
-          <span className="text-sm font-medium text-text-secondary">{viewLabels[currentView]}</span>
+          <span className="text-sm font-medium text-text-secondary whitespace-nowrap">{viewLabels[currentView]}</span>
         </motion.div>
       </div>
 
@@ -141,14 +244,16 @@ export function Header() {
         <div className="relative" ref={themePickerRef}>
           <motion.button
             onClick={() => setShowThemePicker(!showThemePicker)}
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            className="glass-hover p-2 rounded-xl focus-ring relative"
+            whileHover={{ scale: 1.03 }}
+            whileTap={{ scale: 0.97 }}
+            className="glass-hover flex items-center gap-2 px-3 py-2 rounded-xl focus-ring border border-border-subtle"
             aria-label="Change theme"
             aria-expanded={showThemePicker}
           >
-            <Zap className="w-5 h-5" />
-            <span className="absolute -top-1 -right-1 w-2 h-2 bg-primary rounded-full" />
+            <Palette className="w-4 h-4 text-primary" />
+            <span className="hidden lg:inline text-xs font-medium text-text-secondary">
+              {activeThemeMeta?.label || 'Theme'}
+            </span>
           </motion.button>
 
           <AnimatePresence>
@@ -160,7 +265,7 @@ export function Header() {
                 className="absolute right-0 top-full mt-2 w-56 glass-elevated rounded-xl p-2 shadow-elevated border border-border-default z-[100]"
                 role="menu"
               >
-                <p className="px-2 py-1 text-xs font-medium text-text-muted uppercase tracking-wider">Themes</p>
+                <p className="px-2 py-1 text-xs font-medium text-text-muted uppercase tracking-wider">Appearance</p>
                 {themes.map((t) => (
                   <motion.button
                     key={t.id}
@@ -182,49 +287,33 @@ export function Header() {
           </AnimatePresence>
         </div>
 
-        <motion.button
-          whileHover={{ scale: 1.05 }}
-          whileTap={{ scale: 0.95 }}
-          className="glass-hover p-2 rounded-xl focus-ring"
-          onClick={handleExport}
-          aria-label="Export data"
-        >
-          <Download className="w-5 h-5" />
-        </motion.button>
-
-        <motion.button
-          whileHover={{ scale: 1.05 }}
-          whileTap={{ scale: 0.95 }}
-          className="glass-hover p-2 rounded-xl focus-ring"
-          onClick={handleImport}
-          aria-label="Import data"
-        >
-          <Upload className="w-5 h-5" />
-        </motion.button>
-
-        <motion.button
-          whileHover={{ scale: 1.05 }}
-          whileTap={{ scale: 0.95 }}
-          className="glass-hover p-2 rounded-xl focus-ring"
-          onClick={toggleTheme}
-          aria-label="Toggle dark/light mode"
-        >
-          {theme === 'minimalism' || theme === 'neumorphism' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
-        </motion.button>
-
         <div className="relative" ref={userMenuRef}>
           <motion.button
             onClick={() => setShowUserMenu(!showUserMenu)}
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            className="glass-hover flex items-center gap-2 px-3 py-2 rounded-xl focus-ring"
+            whileHover={{ scale: 1.03 }}
+            whileTap={{ scale: 0.97 }}
+            className="glass-hover flex items-center gap-2 px-3 py-1.5 rounded-xl focus-ring border border-border-subtle"
             aria-label="User menu"
             aria-expanded={showUserMenu}
           >
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-primary to-secondary flex items-center justify-center">
-              <User className="w-4 h-4 text-white" />
-            </div>
-            <span className="hidden md:block text-sm font-medium">UIC User</span>
+            {user?.photoURL ? (
+              <img
+                src={user.photoURL}
+                alt={user.displayName || 'Google account'}
+                referrerPolicy="no-referrer"
+                className="w-7 h-7 rounded-lg object-cover border border-border-subtle"
+              />
+            ) : (
+              <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-primary to-secondary flex items-center justify-center">
+                <User className="w-4 h-4 text-white" />
+              </div>
+            )}
+            <span className="hidden md:block text-sm font-medium max-w-[140px] truncate">
+              {user ? (user.displayName || user.email?.split('@')[0] || 'Google User') : 'UIC User'}
+            </span>
+            {user && (
+              <Sparkles className="w-3.5 h-3.5 text-primary hidden sm:inline" aria-label="Gemini AI Connected" />
+            )}
             <ChevronDown className="w-4 h-4 text-text-muted" />
           </motion.button>
 
@@ -234,9 +323,32 @@ export function Header() {
                 initial={{ opacity: 0, y: -8, scale: 0.95 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -8, scale: 0.95 }}
-                className="absolute right-0 top-full mt-2 w-48 glass-elevated rounded-xl p-1 shadow-elevated border border-border-default z-[100]"
+                className="absolute right-0 top-full mt-2 w-60 glass-elevated rounded-xl p-1.5 shadow-elevated border border-border-default z-[100]"
                 role="menu"
               >
+                {user ? (
+                  <div className="px-3 py-2 mb-1 rounded-lg bg-bg-secondary/70 border border-border-subtle">
+                    <p className="text-xs font-semibold text-text-primary truncate">
+                      {user.displayName || 'Google Account'}
+                    </p>
+                    <p className="text-[11px] text-text-muted truncate">{user.email}</p>
+                    <p className="text-[10px] text-primary mt-1 flex items-center gap-1 font-medium">
+                      <Sparkles className="w-3 h-3" />
+                      Gemini AI unlocked
+                    </p>
+                  </div>
+                ) : (
+                  <motion.button
+                    onClick={() => { setShowUserMenu(false); void signInWithGoogle() }}
+                    disabled={signingIn}
+                    whileHover={{ backgroundColor: 'var(--color-bg-tertiary)' }}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-primary hover:bg-primary/10 focus-ring mb-1"
+                    role="menuitem"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    {signingIn ? 'Signing in...' : 'Sign in with Google (AI)'}
+                  </motion.button>
+                )}
                 <motion.button
                   onClick={() => { setView('settings'); setShowUserMenu(false) }}
                   whileHover={{ backgroundColor: 'var(--color-bg-tertiary)' }}
@@ -255,8 +367,19 @@ export function Header() {
                   <RotateCcw className="w-4 h-4" />
                   Diagnostics
                 </motion.button>
+                {user && (
+                  <motion.button
+                    onClick={() => { setShowUserMenu(false); void signOutUser() }}
+                    whileHover={{ backgroundColor: 'var(--color-bg-tertiary)' }}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-text-secondary hover:text-error focus-ring"
+                    role="menuitem"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    Sign out
+                  </motion.button>
+                )}
                 <hr className="border-border-subtle my-1" />
-                <div className="px-3 py-2 text-xs text-text-muted">
+                <div className="px-3 py-1.5 text-xs text-text-muted">
                   QuoteFlow Pro v3.0.0
                 </div>
               </motion.div>
@@ -264,36 +387,38 @@ export function Header() {
           </AnimatePresence>
         </div>
 
-        {/* Window Controls */}
-        <div className="flex items-center gap-1 ml-2">
-          <motion.button
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            onClick={handleMinimize}
-            className="glass-hover p-1.5 rounded-lg focus-ring text-text-secondary hover:text-text-primary"
-            aria-label="Minimize"
-          >
-            <Minimize className="w-4 h-4" />
-          </motion.button>
-          <motion.button
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            onClick={handleMaximize}
-            className="glass-hover p-1.5 rounded-lg focus-ring text-text-secondary hover:text-text-primary"
-            aria-label="Maximize"
-          >
-            <Maximize className="w-4 h-4" />
-          </motion.button>
-          <motion.button
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            onClick={handleClose}
-            className="glass-hover p-1.5 rounded-lg focus-ring text-text-secondary hover:text-error"
-            aria-label="Close"
-          >
-            <X className="w-4 h-4" />
-          </motion.button>
-        </div>
+        {/* Electron Desktop Window Controls */}
+        {isElectron && (
+          <div className="flex items-center gap-1 ml-1">
+            <motion.button
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.95 }}
+              onClick={handleMinimize}
+              className="glass-hover p-1.5 rounded-lg focus-ring text-text-secondary hover:text-text-primary"
+              aria-label="Minimize"
+            >
+              <Minimize className="w-4 h-4" />
+            </motion.button>
+            <motion.button
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.95 }}
+              onClick={handleMaximize}
+              className="glass-hover p-1.5 rounded-lg focus-ring text-text-secondary hover:text-text-primary"
+              aria-label="Maximize"
+            >
+              <Maximize className="w-4 h-4" />
+            </motion.button>
+            <motion.button
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.95 }}
+              onClick={handleClose}
+              className="glass-hover p-1.5 rounded-lg focus-ring text-text-secondary hover:text-error"
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </motion.button>
+          </div>
+        )}
       </div>
     </header>
   )

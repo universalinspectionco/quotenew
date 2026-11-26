@@ -28,29 +28,56 @@ import {
   DollarSign,
   Upload,
   Loader2,
-  FileInput,
   PenLine,
   Landmark,
+  Wand2,
+  Keyboard,
+  Sparkles,
+  Check,
 } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 import { useStore } from "@/services/store"
+import { useGoogleAuth } from "@/hooks/useGoogleAuth"
+import { requestAIAssist } from "@/services/aiClient"
+import type { AIAssistAction } from "@/services/aiClient"
+import { useQuoteAutoSave } from "@/hooks/useQuoteAutoSave"
+import {
+  formatShortcutLabel,
+  PREVIEW_SHORTCUT_OPTIONS,
+  SAVE_SHORTCUT_OPTIONS,
+} from "@/utils/shortcuts"
 import { SignaturePad } from "@/components/SignaturePad"
 import { CollapsibleSection } from "@/components/CollapsibleSection"
+import { ImportPreviewModal } from "@/components/ImportPreviewModal"
+import type { ImportPreviewCommitPayload } from "@/components/ImportPreviewModal"
 import { exportQuotationExcel, exportQuotationPdf } from "@/utils/quotationExport"
+import { parseEquipmentFile } from "@/utils/quotationImport"
+import type { ImportSource, ParsedEquipmentPayload } from "@/utils/quotationImport"
+import { matchPriceBookItem, normalizeCompanyKey, resolveCompanySlug } from "@/utils/pricebook"
 import {
-  importedHeaderPreview,
-  mapFlexibleItem,
-  normalizeImportedQuotation,
-  readImportSources,
-} from "@/utils/quotationImport"
-import type { ImportGroup, ImportSource } from "@/utils/quotationImport"
-import { HEADING_HYDRO, HEADING_INSPECTION, defaultPdfHeading } from "@/utils/uicFormats"
+  CLOSING_NOTE,
+  CONFIDENTIALITY_NOTE,
+  DEFAULT_CLIENT_PROVISIONS,
+  DEFAULT_IMPORTANT_NOTES,
+  DEFAULT_SCOPE_OF_WORK,
+  DEFAULT_TERMS,
+  HEADING_HYDRO,
+  HEADING_INSPECTION,
+  defaultPdfHeading,
+  numberedLines,
+  signatureDesignation,
+  signatureEnabled,
+  signatureName,
+  signatureSource,
+} from "@/utils/uicFormats"
 import { formatCurrency, formatDate, formatNumber, generateId } from "@/utils/formatters"
 import type {
   AnnexurePage,
   Client,
+  PreviewShortcutOption,
   Quotation,
   QuotationItem,
+  SaveShortcutOption,
   Settings as AppSettings,
 } from "@/types"
 
@@ -168,7 +195,10 @@ const buildFormData = (
   signatureImage: quote?.signatureImage || "",
   quoteNumber: quote?.quoteNumber || quoteNumber,
   date: quote?.date || todayISO(),
-  client: makeClient(quote?.client),
+  client: makeClient({
+    ...quote?.client,
+    name: quote?.client?.name || quote?.attnTo || "",
+  }),
   items:
     Array.isArray(quote?.items) && quote.items.length
       ? quote.items.map(normalizeItem)
@@ -178,7 +208,7 @@ const buildFormData = (
   serialNumber: quote?.serialNumber || "",
   annexurePages: Array.isArray(quote?.annexurePages) ? quote.annexurePages : [],
   title: quote?.title || "Hydro Test Services",
-  attnTo: quote?.attnTo || "",
+  attnTo: quote?.attnTo || quote?.client?.name || "",
   ref: quote?.ref || "",
   poNumber: quote?.poNumber || "",
   location: quote?.location || "",
@@ -190,24 +220,12 @@ const buildFormData = (
   scopeOfWork:
     Array.isArray(quote?.scopeOfWork) && quote.scopeOfWork.length
       ? quote.scopeOfWork
-      : [
-          "Mobilization of test equipment and personnel to site",
-          "Hydrostatic testing of piping/valves per approved procedure",
-          "Documentation and certification of test results",
-          "Demobilization and site cleanup",
-        ],
+      : [...DEFAULT_SCOPE_OF_WORK],
   clientProvisions:
     Array.isArray(quote?.clientProvisions) && quote.clientProvisions.length
       ? quote.clientProvisions
-      : [
-          "Provide safe access to test location",
-          "Supply test fluid (water) and power supply",
-          "Provide isolation valves and blinds as required",
-          "Designate site representative for coordination",
-        ],
-  closingNote:
-    quote?.closingNote ||
-    "We look forward to your favorable response and remain available for any clarifications.",
+      : [...DEFAULT_CLIENT_PROVISIONS],
+  closingNote: quote?.closingNote || CLOSING_NOTE,
   statusTracking: quote?.statusTracking || "Draft",
   via: quote?.via || "Email",
   clientCode: quote?.clientCode || "",
@@ -236,20 +254,56 @@ const clientFields: Array<{
   required?: boolean
   type?: string
   multiline?: boolean
+  placeholder?: string
 }> = [
-  { key: "name", label: "Client Name", icon: User, required: true },
-  { key: "company", label: "Company", icon: Building2 },
-  { key: "contactPerson", label: "Contact Person", icon: User },
+  { key: "company", label: "Company Name", icon: Building2, required: true, placeholder: "Required — e.g. Mia Arabia Co." },
+  { key: "name", label: "Attn to:", icon: User, required: false, placeholder: "Optional contact person" },
   { key: "email", label: "Email", icon: Mail, type: "email" },
   { key: "phone", label: "Phone", icon: Phone, type: "tel" },
   { key: "address", label: "Address", icon: MapPin, multiline: true },
   { key: "vatNumber", label: "VAT Number", icon: Hash, multiline: true },
 ]
 
+const hasMeaningfulDraftContent = (data: QuoteFormData): boolean => {
+  if (
+    Boolean(data.client.company?.trim()) ||
+    Boolean(data.client.name?.trim()) ||
+    Boolean(data.client.email?.trim()) ||
+    Boolean(data.client.phone?.trim()) ||
+    Boolean(data.client.address?.trim()) ||
+    Boolean(data.client.vatNumber?.trim()) ||
+    Boolean(data.attnTo?.trim()) ||
+    Boolean(data.project?.trim()) ||
+    Boolean(data.location?.trim()) ||
+    Boolean(data.ref?.trim()) ||
+    Boolean(data.poNumber?.trim()) ||
+    Boolean(data.notes?.trim()) ||
+    data.annexurePages.length > 0
+  ) {
+    return true
+  }
+  return data.items.some(
+    (item) =>
+      Boolean(item.description?.trim()) ||
+      Boolean(item.remarks?.trim()) ||
+      (Number(item.quantity) || 1) !== 1 ||
+      (Number(item.rate) || 0) > 0 ||
+      Boolean(item.sizeInch?.trim()) ||
+      Boolean(item.classRating?.trim()) ||
+      Boolean(item.serialNo?.trim()),
+  )
+}
+
+const formSnapshot = (data: QuoteFormData): string => JSON.stringify(data)
+
 export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
   const {
     quotations,
     settings,
+    preferences,
+    updatePreferences,
+    priceBook,
+    activeCompanyId,
     addQuotation,
     updateQuotation,
     deleteQuotation,
@@ -260,6 +314,7 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
     addCompany,
     setActiveCompany,
   } = useStore()
+  const { user, signInWithGoogle, getIdToken } = useGoogleAuth()
 
   const quote = selectedQuoteId
     ? quotations.find((q) => q.id === selectedQuoteId) || null
@@ -270,36 +325,97 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
     buildFormData(quote, settings, nextQuoteNumber())
   )
 
-  const previousQuoteId = useRef(selectedQuoteId)
+  const [showShortcutMenu, setShowShortcutMenu] = useState(false)
+  const shortcutMenuRef = useRef<HTMLDivElement>(null)
+  const [aiBusyAction, setAiBusyAction] = useState<AIAssistAction | null>(null)
 
-  useEffect(() => {
-    // Skip the initial mount: state was already built from the selected quote.
-    // This also prevents StrictMode's double effect from replacing line item ids.
-    if (previousQuoteId.current === selectedQuoteId) return
-    previousQuoteId.current = selectedQuoteId
-    setFormData(buildFormData(quote, settings, nextQuoteNumber()))
-    // The current quote object intentionally is not a dependency so saving does
-    // not wipe in-progress UI state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedQuoteId])
+  const autoSaveDrafts = preferences.autoSaveDrafts !== false
+  const autoPreviewOnSave = preferences.autoPreviewOnSave !== false
+  const saveShortcut: SaveShortcutOption = preferences.saveShortcut || "ctrl+s"
+  const previewShortcut: PreviewShortcutOption = preferences.previewShortcut || "ctrl+p"
 
   const [showImportDialog, setShowImportDialog] = useState(false)
   const [importType, setImportType] = useState<"quotation" | "lineItems">("quotation")
   const [importSources, setImportSources] = useState<ImportSource[]>([])
-  const [importRows, setImportRows] = useState<Record<string, unknown>[]>([])
-  const [importGroups, setImportGroups] = useState<ImportGroup[]>([])
   const [importWarnings, setImportWarnings] = useState<string[]>([])
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const [importProgress, setImportProgress] = useState(0)
-  const [importStatus, setImportStatus] = useState<
-    "idle" | "reading" | "importing" | "mapping" | "complete" | "error"
-  >("idle")
-  const [importedData, setImportedData] = useState<{ headers: string[] } | null>(null)
-  const [columnMapping, setColumnMapping] = useState<Record<string, string>>({})
+  const [importStatus, setImportStatus] = useState<"idle" | "reading" | "error">("idle")
+  const [previewPayload, setPreviewPayload] = useState<ParsedEquipmentPayload | null>(null)
+  const [showPreviewModal, setShowPreviewModal] = useState(false)
+  const [showDocPreview, setShowDocPreview] = useState(false)
+
+  const buildPayloadFromFormData = (
+    data: QuoteFormData,
+    existingQuote?: Quotation,
+  ): Omit<Quotation, "id"> => {
+    const items = data.items.map(normalizeItem)
+    const itemTotals = computeTotals(items)
+    const now = new Date().toISOString()
+    return {
+      ...data,
+      items,
+      subtotal: itemTotals.subtotal,
+      tax: itemTotals.tax,
+      total: itemTotals.total,
+      status: existingQuote?.status ?? "draft",
+      createdAt: existingQuote?.createdAt || now,
+      updatedAt: now,
+    }
+  }
+
+  const handleSaveRef = useRef<(options?: { fromShortcut?: boolean }) => void>(() => {})
+
+  const {
+    draftStatus,
+    lastDraftSavedAt,
+    activeDraftIdRef,
+    saveNow,
+    markDeleted,
+  } = useQuoteAutoSave<QuoteFormData>({
+    formData,
+    selectedQuoteId,
+    autoSaveEnabled: autoSaveDrafts,
+    saveShortcut,
+    previewShortcut,
+    isShortcutBlocked: showPreviewModal || showImportDialog,
+    getSnapshot: formSnapshot,
+    hasMeaningfulContent: hasMeaningfulDraftContent,
+    buildPayload: buildPayloadFromFormData,
+    onQuoteSelectionChanged: (nextQuote) => {
+      const fresh = buildFormData(nextQuote, settings, nextQuoteNumber())
+      setFormData(fresh)
+      return fresh
+    },
+    onManualSaveShortcut: () => handleSaveRef.current({ fromShortcut: true }),
+    onPreviewShortcut: () => setShowDocPreview((prev) => !prev),
+  })
+
+  useEffect(() => {
+    const onOutsideClick = (e: MouseEvent) => {
+      if (shortcutMenuRef.current && !shortcutMenuRef.current.contains(e.target as Node)) {
+        setShowShortcutMenu(false)
+      }
+    }
+    document.addEventListener("mousedown", onOutsideClick)
+    return () => document.removeEventListener("mousedown", onOutsideClick)
+  }, [])
 
   const totals = useMemo(() => computeTotals(formData.items), [formData.items])
   const isValve = formData.type === "valve"
   const [showSerials, setShowSerials] = useState(false)
+
+  const matchedCompanyId = useMemo(() => {
+    const key = normalizeCompanyKey(formData.client.company || "")
+    if (key) {
+      const exact = companies.find((c) => normalizeCompanyKey(c.name) === key)
+      if (exact) return exact.id
+      const partial = companies.find(
+        (c) => normalizeCompanyKey(c.name).includes(key) || key.includes(normalizeCompanyKey(c.name)),
+      )
+      if (partial) return partial.id
+    }
+    return activeCompanyId
+  }, [formData.client.company, companies, activeCompanyId])
 
   const addItem = () => {
     setFormData((prev) => ({ ...prev, items: [...prev.items, createEmptyItem()] }))
@@ -320,6 +436,10 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
         const next = { ...item, [field]: value } as QuotationItem
         const quantity = field === "quantity" ? Number(value) || 0 : Number(next.quantity) || 0
         const rate = field === "rate" ? Number(value) || 0 : Number(next.rate) || 0
+        if (field === "rate") {
+          next.rateSource = "manual"
+          next.matchedPriceBookId = undefined
+        }
         return {
           ...next,
           quantity,
@@ -330,6 +450,84 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
         }
       }),
     }))
+  }
+
+  const autoMatchItemFromPriceBook = (id: string, force = false) => {
+    setFormData((prev) => ({
+      ...prev,
+      items: prev.items.map((item) => {
+        if (item.id !== id) return item
+        if (!force && item.rate > 0 && item.rateSource === "manual") return item
+        const match = matchPriceBookItem(
+          {
+            description: item.description,
+            sizeInch: item.sizeInch,
+            classRating: item.classRating,
+            unit: item.unit,
+          },
+          priceBook,
+          matchedCompanyId,
+        )
+        if (!match) return item
+        const nextRate = Number(match.item.rate) || 0
+        const qty = Number(item.quantity) || 0
+        return {
+          ...item,
+          rate: nextRate,
+          unit: item.unit || match.item.unit || "PCS",
+          amount: round2(qty * nextRate),
+          taxAmount: round2((qty * nextRate * VAT_RATE) / 100),
+          rateSource: "pricebook",
+          matchedPriceBookId: match.item.id,
+        }
+      }),
+    }))
+  }
+
+  const handleAutoFillAllFromPriceBook = () => {
+    let matchedCount = 0
+    setFormData((prev) => ({
+      ...prev,
+      items: prev.items.map((item) => {
+        if (item.rate > 0 && item.rateSource === "file") return item
+        const match = matchPriceBookItem(
+          {
+            description: item.description,
+            sizeInch: item.sizeInch,
+            classRating: item.classRating,
+            unit: item.unit,
+          },
+          priceBook,
+          matchedCompanyId,
+        )
+        if (!match) return item
+        matchedCount += 1
+        const nextRate = Number(match.item.rate) || 0
+        const qty = Number(item.quantity) || 0
+        return {
+          ...item,
+          rate: nextRate,
+          unit: item.unit || match.item.unit || "PCS",
+          amount: round2(qty * nextRate),
+          taxAmount: round2((qty * nextRate * VAT_RATE) / 100),
+          rateSource: "pricebook",
+          matchedPriceBookId: match.item.id,
+        }
+      }),
+    }))
+    if (matchedCount > 0) {
+      addToast({
+        type: "success",
+        title: "Pricebook Matched",
+        message: `Auto-filled rates for ${matchedCount} item${matchedCount === 1 ? "" : "s"}`,
+      })
+    } else {
+      addToast({
+        type: "info",
+        title: "No New Matches",
+        message: "No additional items matched the active company's Price Book",
+      })
+    }
   }
 
   const moveItem = (index: number, direction: "up" | "down") => {
@@ -343,8 +541,8 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
   }
 
   const validate = () => {
-    if (!formData.client.name.trim()) {
-      addToast({ type: "error", title: "Validation Error", message: "Client name is required" })
+    if (!formData.client.company?.trim()) {
+      addToast({ type: "error", title: "Validation Error", message: "Company Name is required" })
       return false
     }
     if (formData.items.length === 0) {
@@ -358,39 +556,147 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
     return true
   }
 
-  const buildQuotePayload = (items: QuotationItem[]): Omit<Quotation, "id"> => {
-    const itemTotals = computeTotals(items)
-    return {
-      ...formData,
-      items,
-      subtotal: itemTotals.subtotal,
-      tax: itemTotals.tax,
-      total: itemTotals.total,
-      status: isEditing && quote ? quote.status : "draft",
-      createdAt: quote?.createdAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+  const handleSave = (options?: { fromShortcut?: boolean }) => {
+    const hasCompany = Boolean(formData.client.company?.trim())
+    const hasItems = formData.items.length > 0 && formData.items.every((item) => item.description.trim())
+
+    if (!hasCompany || !hasItems) {
+      const savedDraftId = saveNow({
+        force: Boolean(options?.fromShortcut),
+        explicitStatus: "draft",
+      })
+      if (savedDraftId) {
+        addToast({
+          type: "warning",
+          title: "Saved as Draft",
+          message: !hasCompany
+            ? "Draft saved. Enter Company Name before exporting PDF/Excel."
+            : "Draft saved. Complete item descriptions before exporting.",
+        })
+        if (options?.fromShortcut && autoPreviewOnSave) {
+          setShowDocPreview(true)
+        }
+      } else {
+        validate()
+      }
+      return
+    }
+
+    const wasEditing = Boolean(activeDraftIdRef.current && isEditing)
+    saveNow({ force: true })
+    addToast({
+      type: "success",
+      title: wasEditing ? "Saved" : "Created",
+      message: wasEditing
+        ? "Quotation updated successfully"
+        : "New quotation saved successfully",
+    })
+    if (options?.fromShortcut && autoPreviewOnSave) {
+      setShowDocPreview(true)
     }
   }
 
-  const handleSave = () => {
-    if (!validate()) return
+  handleSaveRef.current = handleSave
 
-    const items = formData.items.map(normalizeItem)
-    const payload = buildQuotePayload(items)
+  const runAIAssist = async (action: AIAssistAction) => {
+    if (aiBusyAction) return
+    let token = await getIdToken()
+    if (!token) {
+      const signedIn = await signInWithGoogle()
+      if (!signedIn) return
+      token = await signedIn.getIdToken()
+    }
+    if (!token) return
 
-    if (isEditing && quote) {
-      updateQuotation(quote.id, payload)
-      addToast({ type: "success", title: "Saved", message: "Quotation updated successfully" })
-    } else {
-      const id = generateId()
-      addQuotation({ ...payload, id })
-      setSelectedQuote(id)
-      addToast({ type: "success", title: "Created", message: "New quotation created successfully" })
+    setAiBusyAction(action)
+    try {
+      const result = await requestAIAssist(token, action, {
+        companyName: formData.client.company || "",
+        attnTo: formData.attnTo || formData.client.name || "",
+        quoteNumber: formData.quoteNumber,
+        type: formData.type,
+        project: formData.project,
+        location: formData.location,
+        introParagraph: formData.introParagraph,
+        notes: formData.notes,
+        terms: formData.terms,
+        items: formData.items.map((item, index) => ({
+          index,
+          description: item.description,
+          sizeInch: item.sizeInch,
+          classRating: item.classRating,
+          quantity: item.quantity,
+          unit: item.unit,
+          rate: item.rate,
+        })),
+        subtotal: totals.subtotal,
+        total: totals.total,
+      })
+
+      if (action === "polish-intro" && result.introParagraph) {
+        setFormData((prev) => ({ ...prev, introParagraph: result.introParagraph || prev.introParagraph }))
+        addToast({ type: "success", title: "AI Drafted Intro", message: "Updated introductory paragraph" })
+      } else if (action === "suggest-scope") {
+        setFormData((prev) => ({
+          ...prev,
+          scopeOfWork:
+            Array.isArray(result.scopeOfWork) && result.scopeOfWork.length > 0
+              ? result.scopeOfWork
+              : prev.scopeOfWork,
+          clientProvisions:
+            Array.isArray(result.clientProvisions) && result.clientProvisions.length > 0
+              ? result.clientProvisions
+              : prev.clientProvisions,
+        }))
+        addToast({ type: "success", title: "AI Tailored Scope", message: "Updated Scope of Work and Client Provisions" })
+      } else if (action === "polish-notes" && result.notes) {
+        setFormData((prev) => ({ ...prev, notes: result.notes || prev.notes }))
+        addToast({ type: "success", title: "AI Polished Notes", message: "Formatted quotation notes cleanly" })
+      } else if (action === "fill-rates") {
+        const map = new Map<number, number>()
+        for (const s of result.rateSuggestions || []) {
+          if (Number.isFinite(s.rate) && s.rate > 0) map.set(s.index, round2(s.rate))
+        }
+        if (map.size === 0) {
+          addToast({ type: "info", title: "No Missing Rates", message: "All items already have rates or could not be estimated" })
+        } else {
+          setFormData((prev) => ({
+            ...prev,
+            items: prev.items.map((item, idx) => {
+              if ((Number(item.rate) || 0) > 0) return item
+              const suggested = map.get(idx)
+              if (!suggested) return item
+              const qty = Number(item.quantity) || 0
+              return {
+                ...item,
+                rate: suggested,
+                amount: round2(qty * suggested),
+                taxAmount: round2((qty * suggested * VAT_RATE) / 100),
+                rateSource: "manual",
+              }
+            }),
+          }))
+          addToast({
+            type: "success",
+            title: "AI Estimated Rates",
+            message: `Filled ${map.size} missing unit rate${map.size === 1 ? "" : "s"} (review before exporting)`,
+          })
+        }
+      }
+    } catch (error) {
+      addToast({
+        type: "error",
+        title: "AI Assist Failed",
+        message: error instanceof Error ? error.message : "Could not complete Gemini request",
+      })
+    } finally {
+      setAiBusyAction(null)
     }
   }
 
   const handleDelete = () => {
     if (!isEditing || !quote) return
+    markDeleted()
     deleteQuotation(quote.id)
     setSelectedQuote(undefined)
     addToast({ type: "success", title: "Deleted", message: "Quotation removed" })
@@ -460,23 +766,44 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
   const loadImportSources = async (sources: ImportSource[]) => {
     if (sources.length === 0) return
     setImportSources(sources)
-    setImportRows([])
-    setImportGroups([])
     setImportWarnings([])
-    setImportProgress(0)
     setImportStatus("reading")
-    const result = await readImportSources(sources)
-    if (result.rows.length === 0) {
-      setImportWarnings(result.errors)
+    try {
+      const combinedItems: ParsedEquipmentPayload["items"] = []
+      const combinedFlagged: ParsedEquipmentPayload["flagged"] = []
+      const warnings: string[] = []
+      let detectedCompanyName = ""
+      let quoteMeta: ParsedEquipmentPayload["quoteMeta"] = {}
+      let isScannedPdf = false
+
+      for (const source of sources) {
+        const parsed = await parseEquipmentFile(source, "quotation")
+        if (!detectedCompanyName && parsed.detectedCompanyName) {
+          detectedCompanyName = parsed.detectedCompanyName
+        }
+        quoteMeta = { ...quoteMeta, ...parsed.quoteMeta }
+        if (parsed.isScannedPdf) isScannedPdf = true
+        if (parsed.warnings.length > 0) warnings.push(...parsed.warnings)
+        combinedItems.push(...parsed.items)
+        combinedFlagged.push(...parsed.flagged)
+      }
+
+      setPreviewPayload({
+        items: combinedItems,
+        flagged: combinedFlagged,
+        detectedCompanyName,
+        quoteMeta,
+        warnings,
+        isScannedPdf,
+      })
+      setShowImportDialog(false)
+      setImportStatus("idle")
+      setShowPreviewModal(true)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not read selected files"
+      setImportWarnings([message])
       setImportStatus("error")
-      return
     }
-    setImportRows(result.rows)
-    setImportGroups(result.groups)
-    setImportWarnings(result.errors)
-    setImportedData({ headers: importedHeaderPreview(result.rows) })
-    setColumnMapping({})
-    setImportStatus("idle")
   }
 
   const handleElectronImportFile = async () => {
@@ -509,121 +836,73 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
     event.target.value = ""
   }
 
-  const importedItems = (): QuotationItem[] => {
-    const result: QuotationItem[] = []
-    importRows.forEach((row) => {
-      const nested = Array.isArray(row.items) ? row.items : [row]
-      nested.forEach((entry) => {
-        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return
-        const item = mapFlexibleItem(entry as Record<string, unknown>, result.length)
-        if (item) result.push(normalizeItem(item))
-      })
+  const handlePreviewCommit = (payload: ImportPreviewCommitPayload) => {
+    const getOrCreateCompany = (companyName: string): string => {
+      const existing = companies.find(
+        (company) => normalizeCompanyKey(company.name) === normalizeCompanyKey(companyName),
+      )
+      if (existing) return existing.id
+      const companyId = `company-${resolveCompanySlug(companyName)}`
+      addCompany({ id: companyId, name: companyName, currency: "SAR", taxRate: 15 })
+      return companyId
+    }
+
+    const companyId = getOrCreateCompany(payload.companyName)
+    setActiveCompany(companyId)
+
+    const convertedItems: QuotationItem[] = payload.items.map((row, idx) =>
+      normalizeItem({
+        id: row.id || generateId(),
+        sNo: idx + 1,
+        description: row.description,
+        sizeInch: row.sizeInch,
+        classRating: row.classRating,
+        quantity: row.quantity,
+        unit: row.unit || "PCS",
+        rate: row.rate,
+        remarks: row.remarks,
+        serialNo: row.serialNo,
+        rateSource: row.rateSource,
+        matchedPriceBookId: row.matchedPriceBookId,
+      }),
+    )
+
+    const detectedType: "standard" | "valve" =
+      payload.quoteMeta.quoteType === "valve" ||
+      convertedItems.some((item) => Boolean(item.sizeInch || item.classRating))
+        ? "valve"
+        : formData.type
+
+    setFormData((prev) => ({
+      ...prev,
+      type: payload.mode === "quotation" ? detectedType : prev.type,
+      pdfHeading:
+        payload.mode === "quotation" ? defaultPdfHeading(detectedType) : prev.pdfHeading,
+      date: payload.quoteMeta.date || prev.date,
+      ref: payload.quoteMeta.ref || prev.ref,
+      location: payload.quoteMeta.location || prev.location,
+      project: payload.quoteMeta.project || prev.project,
+      attnTo: payload.attnTo || prev.attnTo,
+      client: {
+        ...prev.client,
+        id: prev.client.id || companyId,
+        company: payload.companyName,
+        name: payload.attnTo || prev.client.name,
+        contactPerson: payload.attnTo || prev.client.contactPerson,
+      },
+      items:
+        payload.mode === "quotation"
+          ? convertedItems
+          : [...prev.items.filter((i) => i.description.trim() || i.rate > 0), ...convertedItems],
+    }))
+
+    setShowPreviewModal(false)
+    setPreviewPayload(null)
+    addToast({
+      type: "success",
+      title: "Import Applied",
+      message: `Added ${convertedItems.length} equipment item${convertedItems.length === 1 ? "" : "s"} for ${payload.companyName}`,
     })
-    return result
-  }
-
-  const importFileHandler = async () => {
-    if (importRows.length === 0) return
-    try {
-      setImportStatus("importing")
-      setImportProgress(20)
-      const items = importedItems()
-      if (items.length === 0) throw new Error("No line items were found in the selected files")
-      setImportProgress(60)
-
-      // Helper to create/select company
-      const getOrCreateCompany = (companyName: string): string => {
-        const slug = companyName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-        const companyId = `company-${slug || 'imported'}`
-        if (!companies.some((company) => company.name.toLowerCase() === companyName.toLowerCase())) {
-          addCompany({ id: companyId, name: companyName, currency: 'SAR', taxRate: 15 })
-        }
-        return companyId
-      }
-
-      const inferredName = importGroups[0]?.clientName || 'Imported Client'
-      const companyId = getOrCreateCompany(inferredName)
-      if (importType === "quotation") {
-        const head = normalizeImportedQuotation(importRows[0], { settings, clientName: inferredName })
-        setActiveCompany(companyId)
-        setFormData((prev) => ({
-          ...prev,
-          quoteNumber: head?.quoteNumber || prev.quoteNumber,
-          date: head?.date || prev.date,
-          client: head?.client
-            ? {
-                ...prev.client,
-                ...head.client,
-                name: prev.client.name && prev.client.name !== "Imported Client" ? prev.client.name : head.client.name,
-              }
-            : prev.client,
-          notes: head?.notes || prev.notes,
-          terms: head?.terms || prev.terms,
-          ref: head?.ref || prev.ref,
-          poNumber: head?.poNumber || prev.poNumber,
-          attnTo: head?.attnTo || prev.attnTo,
-          location: head?.location || prev.location,
-          project: head?.project || prev.project,
-          pdfHeading: head?.pdfHeading || prev.pdfHeading,
-          signatureImage: head?.signatureImage || prev.signatureImage,
-          items,
-        }))
-        addToast({ type: "success", title: "Imported", message: "Quotation loaded and ready to edit" })
-      } else {
-        setFormData((prev) => ({
-          ...prev,
-          client:
-            !prev.client.name || prev.client.name === "Imported Client"
-              ? { ...prev.client, name: inferredName, company: inferredName }
-              : prev.client,
-          items: [...prev.items, ...items],
-        }))
-        addToast({ type: "success", title: "Imported", message: `${items.length} line items imported` })
-      }
-
-      setImportProgress(100)
-      setImportStatus("complete")
-    } catch (err) {
-      console.error("Import error:", err)
-      setImportStatus("error")
-      addToast({
-        type: "error",
-        title: "Import Failed",
-        message: err instanceof Error ? err.message : "Could not import files. Please check format.",
-      })
-    }
-  }
-
-  const applyColumnMapping = async () => {
-    if (importRows.length === 0) return
-    try {
-      setImportStatus("importing")
-      setImportProgress(10)
-      const mapped = importRows.map((row) => {
-        const item: Partial<QuotationItem> = {}
-        Object.entries(columnMapping).forEach(([header, target]) => {
-          if (!target) return
-          const value = row[header]
-          if (target === "description") item.description = String(value ?? "")
-          if (target === "quantity") item.quantity = Number(value) || 0
-          if (target === "unit") item.unit = String(value ?? "PCS")
-          if (target === "rate") item.rate = Number(value) || 0
-          if (target === "sizeInch") item.sizeInch = String(value ?? "")
-          if (target === "classRating") item.classRating = String(value ?? "")
-          if (target === "remarks") item.remarks = String(value ?? "")
-          if (target === "serialNo") item.serialNo = String(value ?? "")
-        })
-        return normalizeItem(item)
-      })
-      setFormData((prev) => ({ ...prev, items: [...prev.items, ...mapped] }))
-      setImportProgress(100)
-      setImportStatus("complete")
-      addToast({ type: "success", title: "Imported", message: "Data imported with custom mapping" })
-    } catch (err) {
-      console.error("Mapping import error:", err)
-      setImportStatus("error")
-      addToast({ type: "error", title: "Import Failed", message: "Could not import with mapping" })
-    }
   }
 
   return (
@@ -636,16 +915,118 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
           className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6"
         >
           <div>
-            <h1 className="text-2xl md:text-3xl font-bold bg-gradient-to-r from-text-primary to-text-secondary bg-clip-text text-transparent">
-              {isEditing ? "Edit Quotation" : "New Quotation"}
-            </h1>
+            <div className="flex items-center gap-3 flex-wrap">
+              <h1 className="text-2xl md:text-3xl font-bold bg-gradient-to-r from-text-primary to-text-secondary bg-clip-text text-transparent">
+                {isEditing ? "Edit Quotation" : "New Quotation"}
+              </h1>
+              {draftStatus !== "idle" && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-xs font-medium bg-bg-secondary/80 border border-border-subtle text-text-muted">
+                  {draftStatus === "saving" ? (
+                    <>
+                      <Loader2 className="w-3 h-3 animate-spin text-primary" />
+                      Saving draft...
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-3 h-3 text-success" />
+                      {quote?.status === "draft" || !quote ? "Draft saved" : "Changes saved"}
+                      {lastDraftSavedAt ? ` · ${lastDraftSavedAt}` : ""}
+                    </>
+                  )}
+                </span>
+              )}
+            </div>
             <p className="text-text-muted mt-1">
               {isEditing
                 ? `Editing ${quote?.quoteNumber}`
-                : "Create a new quotation for your client"}
+                : "Unsaved entries are automatically stored as drafts"}
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
+            <div className="relative" ref={shortcutMenuRef}>
+              <motion.button
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                type="button"
+                onClick={() => setShowShortcutMenu((prev) => !prev)}
+                className="glass-hover px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 text-text-secondary hover:text-text-primary border border-border-subtle"
+                title="Configure save & preview shortcuts"
+              >
+                <Keyboard className="w-4 h-4 text-primary" />
+                <span className="hidden xl:inline">Shortcuts</span>
+              </motion.button>
+              <AnimatePresence>
+                {showShortcutMenu && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6, scale: 0.96 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -6, scale: 0.96 }}
+                    className="absolute right-0 top-full mt-2 w-72 glass-elevated rounded-xl p-3.5 shadow-elevated border border-border-default z-[100] space-y-3"
+                  >
+                    <p className="text-xs font-semibold text-text-primary flex items-center gap-1.5">
+                      <Keyboard className="w-3.5 h-3.5 text-primary" />
+                      Editor Shortcuts &amp; Drafts
+                    </p>
+                    <label className="flex items-center justify-between gap-2 text-xs text-text-secondary cursor-pointer">
+                      <span>Auto-save unsaved as Draft</span>
+                      <input
+                        type="checkbox"
+                        checked={autoSaveDrafts}
+                        onChange={(e) => updatePreferences({ autoSaveDrafts: e.target.checked })}
+                        className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 text-xs text-text-secondary cursor-pointer">
+                      <span>Auto-open Preview on Save</span>
+                      <input
+                        type="checkbox"
+                        checked={autoPreviewOnSave}
+                        onChange={(e) => updatePreferences({ autoPreviewOnSave: e.target.checked })}
+                        className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary"
+                      />
+                    </label>
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium text-text-muted">Save Shortcut</label>
+                      <select
+                        value={saveShortcut}
+                        onChange={(e) => updatePreferences({ saveShortcut: e.target.value as SaveShortcutOption })}
+                        className="w-full glass-hover px-2.5 py-1.5 rounded-lg text-xs border border-border-subtle bg-bg-secondary"
+                      >
+                        {SAVE_SHORTCUT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium text-text-muted">Preview Shortcut</label>
+                      <select
+                        value={previewShortcut}
+                        onChange={(e) => updatePreferences({ previewShortcut: e.target.value as PreviewShortcutOption })}
+                        className="w-full glass-hover px-2.5 py-1.5 rounded-lg text-xs border border-border-subtle bg-bg-secondary"
+                      >
+                        {PREVIEW_SHORTCUT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            <motion.button
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.98 }}
+              onClick={() => setShowDocPreview(true)}
+              className="glass-hover px-3.5 py-2 rounded-xl font-medium flex items-center gap-2 text-primary border border-primary/25"
+              title={`Preview formatted quotation (${formatShortcutLabel(previewShortcut)})`}
+            >
+              <Eye className="w-4 h-4" />
+              <span>Preview</span>
+              <kbd className="hidden sm:inline text-[10px] px-1.5 py-0.5 rounded bg-bg-secondary/80 text-text-muted font-mono border border-border-subtle">
+                {formatShortcutLabel(previewShortcut)}
+              </kbd>
+            </motion.button>
             <motion.button
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
@@ -702,11 +1083,15 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
             <motion.button
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
-              onClick={handleSave}
+              onClick={() => handleSave({ fromShortcut: false })}
               className="glass-hover px-4 py-2 rounded-xl font-medium flex items-center gap-2 bg-primary text-white hover:bg-primary-hover shadow-glow"
+              title={`Save quotation (${formatShortcutLabel(saveShortcut)}${autoPreviewOnSave ? " + Preview" : ""})`}
             >
               <Save className="w-4 h-4" />
-              Save
+              <span>Save</span>
+              <kbd className="hidden sm:inline text-[10px] px-1.5 py-0.5 rounded bg-white/20 text-white/90 font-mono">
+                {formatShortcutLabel(saveShortcut)}
+              </kbd>
             </motion.button>
           </div>
         </motion.div>
@@ -760,20 +1145,26 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                               }))
                             }
                             className="glass-hover px-3 py-2.5 rounded-xl text-sm focus-ring border border-border-subtle bg-bg-secondary resize-none min-h-[80px]"
-                            placeholder={`Enter ${field.label.toLowerCase()}`}
+                            placeholder={field.placeholder || `Enter ${field.label.toLowerCase()}`}
                           />
                         ) : (
                           <input
                             type={field.type || "text"}
                             value={formData.client[field.key] || ""}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextVal = e.target.value
                               setFormData((prev) => ({
                                 ...prev,
-                                client: { ...prev.client, [field.key]: e.target.value },
+                                attnTo: field.key === "name" ? nextVal : prev.attnTo,
+                                client: { ...prev.client, [field.key]: nextVal },
                               }))
-                            }
-                            className="glass-hover px-3 py-2.5 rounded-xl text-sm focus-ring border border-border-subtle bg-bg-secondary"
-                            placeholder={`Enter ${field.label.toLowerCase()}`}
+                            }}
+                            className={`glass-hover px-3 py-2.5 rounded-xl text-sm focus-ring border bg-bg-secondary ${
+                              field.required && !(formData.client[field.key] || "").trim()
+                                ? "border-error/50"
+                                : "border-border-subtle"
+                            }`}
+                            placeholder={field.placeholder || `Enter ${field.label.toLowerCase()}`}
                           />
                         )}
                       </div>
@@ -894,19 +1285,6 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                   </div>
                   <div className="flex flex-col gap-1.5">
                     <label className="flex items-center gap-1.5 text-sm font-medium text-text-secondary">
-                      <User className="w-4 h-4 text-text-muted" />
-                      Attn To
-                    </label>
-                    <input
-                      type="text"
-                      value={formData.attnTo}
-                      onChange={(e) => setFormData((prev) => ({ ...prev, attnTo: e.target.value }))}
-                      className="glass-hover px-3 py-2.5 rounded-xl text-sm focus-ring border border-border-subtle bg-bg-secondary"
-                      placeholder="Contact person"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <label className="flex items-center gap-1.5 text-sm font-medium text-text-secondary">
                       <Building2 className="w-4 h-4 text-text-muted" />
                       Project
                     </label>
@@ -1002,6 +1380,33 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                       Show S/N
                     </label>
                     <motion.button
+                      whileHover={{ scale: 1.03 }}
+                      whileTap={{ scale: 0.97 }}
+                      type="button"
+                      onClick={handleAutoFillAllFromPriceBook}
+                      className="glass-hover px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 text-primary border border-primary/25"
+                      title="Match descriptions against the active company Price Book"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      Auto-Fill from Pricebook
+                    </motion.button>
+                    {formData.items.some((i) => i.description.trim() && (Number(i.rate) || 0) <= 0) && (
+                      <button
+                        type="button"
+                        onClick={() => void runAIAssist("fill-rates")}
+                        disabled={Boolean(aiBusyAction)}
+                        className="glass-hover px-2.5 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1 text-text-secondary hover:text-primary border border-border-subtle disabled:opacity-50"
+                        title={user ? "Estimate missing SAR rates with Gemini AI" : "Sign in with Google to estimate rates with Gemini"}
+                      >
+                        {aiBusyAction === "fill-rates" ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5 text-primary" />
+                        )}
+                        <span className="hidden md:inline">AI Estimate</span>
+                      </button>
+                    )}
+                    <motion.button
                       whileHover={{ scale: 1.05 }}
                       whileTap={{ scale: 0.95 }}
                       onClick={addItem}
@@ -1029,11 +1434,11 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                           {!isValve && (
                             <th className="w-[80px] px-2 py-3 text-center text-xs font-medium text-text-secondary">Unit</th>
                           )}
-                          <th className="w-[100px] px-2 py-3 text-right text-xs font-medium text-text-secondary">
-                            {isValve ? "Unite Rate in SR (Pass or Fail)" : "Unit Rate (SAR)"}
+                          <th className="w-[115px] px-2 py-3 text-right text-xs font-medium text-text-secondary">
+                            {isValve ? "Unit Rate (SAR) (Pass or Fail)" : "Unit Rate (SAR)"}
                           </th>
                           <th className="w-[110px] px-2 py-3 text-right text-xs font-medium text-text-secondary">
-                            {isValve ? "Amount in SR (Pass or Fail)" : "Amount (SAR)"}
+                            {isValve ? "Amount (SAR) (Pass or Fail)" : "Amount (SAR)"}
                           </th>
                           {isValve && (
                             <th className="w-0 flex-1 min-w-[160px] px-3 py-3 text-left text-xs font-medium text-text-secondary">Remarks</th>
@@ -1063,6 +1468,7 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                                   type="text"
                                   value={item.description || ""}
                                   onChange={(e) => updateItem(item.id, "description", e.target.value)}
+                                  onBlur={() => autoMatchItemFromPriceBook(item.id, false)}
                                   className="w-full glass-hover px-2 py-1.5 rounded-lg text-sm focus-ring border border-border-subtle bg-bg-secondary"
                                   placeholder="Enter description..."
                                 />
@@ -1074,6 +1480,7 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                                       type="text"
                                       value={item.sizeInch || ""}
                                       onChange={(e) => updateItem(item.id, "sizeInch", e.target.value)}
+                                      onBlur={() => autoMatchItemFromPriceBook(item.id, false)}
                                       className="w-full glass-hover px-1.5 py-1 rounded-lg text-xs text-center focus-ring border border-border-subtle bg-bg-secondary"
                                       placeholder='e.g., 2"'
                                     />
@@ -1083,6 +1490,7 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                                       type="text"
                                       value={item.classRating || ""}
                                       onChange={(e) => updateItem(item.id, "classRating", e.target.value)}
+                                      onBlur={() => autoMatchItemFromPriceBook(item.id, false)}
                                       className="w-full glass-hover px-1.5 py-1 rounded-lg text-xs text-center focus-ring border border-border-subtle bg-bg-secondary"
                                       placeholder="e.g., 150"
                                     />
@@ -1123,8 +1531,23 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                                   step="0.01"
                                   className="w-full glass-hover px-1.5 py-1 rounded-lg text-xs text-right focus-ring border border-border-subtle bg-bg-secondary font-mono"
                                 />
+                                {item.rateSource && item.rate > 0 && (
+                                  <p className={`text-[10px] text-right mt-0.5 ${
+                                    item.rateSource === "pricebook"
+                                      ? "text-primary"
+                                      : item.rateSource === "file"
+                                        ? "text-success"
+                                        : "text-text-muted"
+                                  }`}>
+                                    {item.rateSource === "pricebook"
+                                      ? "Pricebook"
+                                      : item.rateSource === "file"
+                                        ? "From file"
+                                        : "Manual"}
+                                  </p>
+                                )}
                               </td>
-                              <td className="px-2 py-3 text-right font-mono font-medium text-text-primary">
+                              <td className="px-2 py-3 text-right font-mono tabular-nums font-medium text-text-primary">
                                 {formatNumber(item.amount || 0)}
                               </td>
                               {isValve && (
@@ -1230,7 +1653,23 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
               >
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <div className="flex flex-col gap-2">
-                    <label className="text-sm font-medium text-text-secondary">Notes</label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-sm font-medium text-text-secondary">Notes</label>
+                      <button
+                        type="button"
+                        onClick={() => void runAIAssist("polish-notes")}
+                        disabled={Boolean(aiBusyAction)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline disabled:opacity-50"
+                        title={user ? "Polish inspection notes with Gemini" : "Sign in with Google to polish notes with Gemini"}
+                      >
+                        {aiBusyAction === "polish-notes" ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3 h-3" />
+                        )}
+                        AI Polish
+                      </button>
+                    </div>
                     <textarea
                       value={formData.notes}
                       onChange={(e) => setFormData((prev) => ({ ...prev, notes: e.target.value }))}
@@ -1249,6 +1688,173 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                       placeholder="Payment terms and conditions..."
                     />
                   </div>
+                </div>
+              </CollapsibleSection>
+
+              {/* Scope of Work, Client Provisions & Document Sections */}
+              <CollapsibleSection
+                title="Scope of Work, Provisions & Delivery"
+                icon={<Landmark className="w-4 h-4" />}
+                summary={`${formData.scopeOfWork.length} scope items · ${formData.clientProvisions.length} client provisions`}
+                defaultOpen={isValve}
+              >
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-sm font-medium text-text-secondary">Delivery Terms</label>
+                      <input
+                        type="text"
+                        value={formData.delivery}
+                        onChange={(e) => setFormData((prev) => ({ ...prev, delivery: e.target.value }))}
+                        className="glass-hover px-3 py-2 rounded-xl text-sm focus-ring border border-border-subtle bg-bg-secondary"
+                        placeholder="e.g., As per schedule / site readiness"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-sm font-medium text-text-secondary">Service Beginning Terms</label>
+                      <input
+                        type="text"
+                        value={formData.service}
+                        onChange={(e) => setFormData((prev) => ({ ...prev, service: e.target.value }))}
+                        className="glass-hover px-3 py-2 rounded-xl text-sm focus-ring border border-border-subtle bg-bg-secondary"
+                        placeholder="e.g., Within 2 working days after PO"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-sm font-medium text-text-secondary">Introductory Paragraph</label>
+                        <button
+                          type="button"
+                          onClick={() => void runAIAssist("polish-intro")}
+                          disabled={Boolean(aiBusyAction)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline disabled:opacity-50"
+                          title={user ? "Draft tailored intro with Gemini" : "Sign in with Google to draft intro with Gemini"}
+                        >
+                          {aiBusyAction === "polish-intro" ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Sparkles className="w-3 h-3" />
+                          )}
+                          AI Draft
+                        </button>
+                      </div>
+                      <textarea
+                        value={formData.introParagraph}
+                        onChange={(e) => setFormData((prev) => ({ ...prev, introParagraph: e.target.value }))}
+                        rows={2}
+                        className="glass-hover px-3 py-2 rounded-xl text-sm focus-ring border border-border-subtle bg-bg-secondary resize-none"
+                        placeholder="Introductory statement before the items table..."
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-sm font-medium text-text-secondary">VAT Note</label>
+                      <textarea
+                        value={formData.vatNote}
+                        onChange={(e) => setFormData((prev) => ({ ...prev, vatNote: e.target.value }))}
+                        rows={2}
+                        className="glass-hover px-3 py-2 rounded-xl text-sm focus-ring border border-border-subtle bg-bg-secondary resize-none"
+                        placeholder="15% VAT will be charged extra as per KSA regulations."
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-sm font-medium text-text-secondary">
+                          UIC Scope of Work (one line per item)
+                        </label>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => void runAIAssist("suggest-scope")}
+                            disabled={Boolean(aiBusyAction)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline disabled:opacity-50"
+                            title={user ? "Tailor scope & provisions to quoted items with Gemini" : "Sign in with Google to tailor scope with Gemini"}
+                          >
+                            {aiBusyAction === "suggest-scope" ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Sparkles className="w-3 h-3" />
+                            )}
+                            AI Tailor
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFormData((prev) => ({ ...prev, scopeOfWork: [...DEFAULT_SCOPE_OF_WORK] }))
+                            }
+                            className="text-xs text-text-muted hover:text-primary hover:underline"
+                          >
+                            Reset defaults
+                          </button>
+                        </div>
+                      </div>
+                      <textarea
+                        value={formData.scopeOfWork.join("\n")}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            scopeOfWork: e.target.value.split(/\r?\n/),
+                          }))
+                        }
+                        rows={5}
+                        className="glass-hover px-3 py-2.5 rounded-xl text-sm focus-ring border border-border-subtle bg-bg-secondary resize-y"
+                        placeholder="Enter one scope item per line..."
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-sm font-medium text-text-secondary">
+                          Client Provisions (one line per item)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormData((prev) => ({ ...prev, clientProvisions: [...DEFAULT_CLIENT_PROVISIONS] }))
+                          }
+                          className="text-xs text-primary hover:underline"
+                        >
+                          Reset defaults
+                        </button>
+                      </div>
+                      <textarea
+                        value={formData.clientProvisions.join("\n")}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            clientProvisions: e.target.value.split(/\r?\n/),
+                          }))
+                        }
+                        rows={5}
+                        className="glass-hover px-3 py-2.5 rounded-xl text-sm focus-ring border border-border-subtle bg-bg-secondary resize-y"
+                        placeholder="Enter one client provision per line..."
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-sm font-medium text-text-secondary">Closing Note</label>
+                    <textarea
+                      value={formData.closingNote}
+                      onChange={(e) => setFormData((prev) => ({ ...prev, closingNote: e.target.value }))}
+                      rows={2}
+                      className="glass-hover px-3 py-2 rounded-xl text-sm focus-ring border border-border-subtle bg-bg-secondary resize-none"
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2 text-sm text-text-secondary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formData.revised}
+                      onChange={(e) => setFormData((prev) => ({ ...prev, revised: e.target.checked }))}
+                      className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary"
+                    />
+                    Mark quotation as REVISED on exported PDF & Excel
+                  </label>
                 </div>
               </CollapsibleSection>
 
@@ -1444,19 +2050,19 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                     <div className="space-y-3">
                       <div className="flex items-center justify-between">
                         <span className="text-text-secondary">Subtotal</span>
-                        <span className="font-mono font-semibold text-text-primary">
+                        <span className="font-mono tabular-nums font-semibold text-text-primary">
                           {formatCurrency(totals.subtotal, CURRENCY)}
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
                         <span className="text-text-secondary">VAT ({VAT_RATE}%)</span>
-                        <span className="font-mono font-semibold text-text-primary">
+                        <span className="font-mono tabular-nums font-semibold text-text-primary">
                           {formatCurrency(totals.tax, CURRENCY)}
                         </span>
                       </div>
                       <div className="pt-3 border-t border-border-subtle flex items-center justify-between">
                         <span className="text-lg font-bold text-text-primary">Net Total</span>
-                        <span className="text-lg font-bold font-mono bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent">
+                        <span className="text-lg font-bold font-mono tabular-nums bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent">
                           {formatCurrency(totals.total, CURRENCY)}
                         </span>
                       </div>
@@ -1469,7 +2075,11 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                       </p>
                       <p className="flex items-center gap-2">
                         <CheckCircle className="w-4 h-4 text-success" />
-                        Client: {formData.client.name || "Not set"}
+                        Company: {formData.client.company || "Not set"}
+                      </p>
+                      <p className="flex items-center gap-2">
+                        <CheckCircle className="w-4 h-4 text-success" />
+                        Attn to: {formData.client.name || formData.attnTo || "Optional"}
                       </p>
                       <p className="flex items-center gap-2">
                         <CheckCircle className="w-4 h-4 text-success" />
@@ -1483,6 +2093,13 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                         <CheckCircle className="w-4 h-4 text-success" />
                         Currency: {CURRENCY}
                       </p>
+                      <p className="flex items-center gap-2">
+                        <CheckCircle className="w-4 h-4 text-success" />
+                        Header/Footer:{' '}
+                        {settings.letterhead?.documentFormat === 'valve-test'
+                          ? 'Valve Hydro Test'
+                          : 'UIC Official Banner'}
+                      </p>
                     </div>
 
                     {formData.items.some((item) => !item.description.trim()) && (
@@ -1491,10 +2108,10 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                         <span className="text-sm text-warning">Some items are missing descriptions</span>
                       </div>
                     )}
-                    {!formData.client.name.trim() && (
+                    {!formData.client.company?.trim() && (
                       <div className="p-3 rounded-lg bg-error/10 border border-error/30 flex items-center gap-2">
                         <AlertCircle className="w-5 h-5 text-error flex-shrink-0" />
-                        <span className="text-sm text-error">Client name is required</span>
+                        <span className="text-sm text-error">Company name is required</span>
                       </div>
                     )}
                   </div>
@@ -1516,7 +2133,7 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
         aria-label="Choose quotation import files"
       />
 
-      {/* Import Dialog */}
+      {/* Import File Selection Dialog */}
       <AnimatePresence>
         {showImportDialog && (
           <motion.div
@@ -1539,7 +2156,7 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
             >
               <div className="p-4 border-b border-border-subtle flex items-center justify-between">
                 <h3 className="text-lg font-semibold">
-                  {importType === "quotation" ? "Import Quotation" : "Import Line Items"}
+                  Import Equipment List (with Preview & Pricebook Matching)
                 </h3>
                 <motion.button
                   whileHover={{ scale: 1.1 }}
@@ -1547,11 +2164,7 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                   onClick={() => {
                     setShowImportDialog(false)
                     setImportSources([])
-                    setImportRows([])
                     setImportWarnings([])
-                    setImportedData(null)
-                    setColumnMapping({})
-                    setImportProgress(0)
                     setImportStatus("idle")
                   }}
                   className="glass-hover p-2 rounded-xl focus-ring"
@@ -1580,216 +2193,526 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                 {importStatus === "reading" ? (
                   <div className="text-center py-12">
                     <Loader2 className="w-10 h-10 mx-auto text-primary animate-spin mb-4" />
-                    <p className="font-medium text-text-primary">Reading files...</p>
+                    <p className="font-medium text-text-primary">Reading equipment & rates...</p>
                     <p className="text-sm text-text-muted mt-1">
                       {importSources.map((source) => source.name).join(", ")}
                     </p>
                   </div>
-                ) : importSources.length === 0 ? (
-                  <div className="space-y-6">
-                    <div>
-                      <h4 className="font-medium text-text-primary mb-3">Select Import Files</h4>
-                      <div
-                        className="glass-hover border-2 border-dashed border-border-subtle rounded-xl p-8 text-center cursor-pointer hover:border-primary/50 transition-colors"
-                        onClick={() => {
-                          if (window.electronAPI?.showOpenDialog) void handleElectronImportFile()
-                          else fileInputRef.current?.click()
-                        }}
-                        onDragOver={(e) => e.preventDefault()}
-                        onDrop={(e) => {
-                          e.preventDefault()
-                          const files = Array.from(e.dataTransfer.files || [])
-                          if (files.length > 0) {
-                            void loadImportSources(files.map((file) => ({ kind: "file" as const, file, name: file.name })))
-                          }
-                        }}
-                      >
-                        <Upload className="w-12 h-12 mx-auto text-text-muted mb-4" />
-                        <p className="text-text-secondary mb-2">Select multiple files or drop them here</p>
-                        <p className="text-xs text-text-muted">
-                          Supports JSON, CSV, Excel (.xlsx/.xls) and PDF · headers auto-detected on any row
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                ) : importStatus === "idle" ? (
-                  <div className="space-y-6">
-                    <div className="flex items-center justify-between p-4 glass-hover rounded-xl">
-                      <div className="flex items-center gap-3">
-                        <FileText className="w-8 h-8 text-primary" />
-                        <div>
-                          <p className="font-medium text-text-primary">
-                            {importSources.map((source) => source.name).join(", ")}
-                          </p>
-                          <p className="text-xs text-text-muted">
-                            {importRows.length} row(s) · {importType === "quotation" ? "Quotation" : "Line Items"} ·{' '}
-                            {importedData?.headers?.slice(0, 8).join(", ") || "no columns"}
-                          </p>
-                          {importWarnings.length > 0 && (
-                            <p className="text-xs text-warning mt-1">{importWarnings.join(" · ")}</p>
-                          )}
-                        </div>
-                      </div>
-                      <motion.button
-                        whileHover={{ scale: 1.05 }}
-                        whileTap={{ scale: 0.95 }}
-                        onClick={() => {
-                          setImportSources([])
-                          setImportRows([])
-                          setImportWarnings([])
-                          setImportedData(null)
-                          setColumnMapping({})
-                          setImportProgress(0)
-                          setImportStatus("idle")
-                        }}
-                        className="glass-hover px-3 py-1.5 rounded-lg text-sm text-text-secondary hover:text-error"
-                      >
-                        <X className="w-4 h-4 mr-1" />
-                        Remove
-                      </motion.button>
-                    </div>
-                    <div>
-                      <h4 className="font-medium text-text-primary mb-3">Choose Import Method</h4>
-                      <div className="grid grid-cols-2 gap-4">
-                        <motion.button
-                          whileHover={{ scale: 1.02 }}
-                          whileTap={{ scale: 0.98 }}
-                          onClick={async () => {
-                            setImportStatus("importing")
-                            setImportProgress(0)
-                            await importFileHandler()
-                          }}
-                          className="glass-hover p-4 rounded-xl border-2 border-border-subtle hover:border-primary/50 transition-colors"
-                        >
-                          <Loader2 className="w-6 h-6 mx-auto text-primary mb-2" />
-                          <p className="font-medium text-text-primary">Auto Import</p>
-                          <p className="text-xs text-text-muted mt-1">Auto-detect and import</p>
-                        </motion.button>
-                        <motion.button
-                          whileHover={{ scale: 1.02 }}
-                          whileTap={{ scale: 0.98 }}
-                          onClick={() => setImportStatus("mapping")}
-                          className="glass-hover p-4 rounded-xl border-2 border-border-subtle hover:border-secondary/50 transition-colors"
-                        >
-                          <FileInput className="w-6 h-6 mx-auto text-secondary mb-2" />
-                          <p className="font-medium text-text-primary">Manual Mapping</p>
-                          <p className="text-xs text-text-muted mt-1">Choose column mappings</p>
-                        </motion.button>
-                      </div>
-                    </div>
-                  </div>
-                ) : importStatus === "importing" ? (
-                  <div className="space-y-4 text-center">
-                    <Loader2 className="w-12 h-12 mx-auto text-primary animate-spin" />
-                    <p className="font-medium text-text-primary">Importing {importType}...</p>
-                    <div className="w-full bg-bg-tertiary rounded-full h-2 overflow-hidden">
-                      <motion.div
-                        initial={{ width: 0 }}
-                        animate={{ width: `${importProgress}%` }}
-                        className="h-full bg-primary rounded-full"
-                        transition={{ duration: 0.3 }}
-                      />
-                    </div>
-                    <p className="text-sm text-text-muted">{importProgress}% complete</p>
-                  </div>
-                ) : importStatus === "mapping" ? (
-                  <div className="space-y-6">
-                    <h4 className="font-medium text-text-primary">Map Columns</h4>
-                    <p className="text-sm text-text-muted">Match file columns to quotation fields</p>
-                    <div
-                      className="grid gap-4"
-                      style={{ gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))" }}
-                    >
-                      {importedData?.headers?.map((header) => (
-                        <div key={header} className="glass-hover p-4 rounded-xl">
-                          <p className="font-medium text-text-primary mb-2">{header}</p>
-                          <select
-                            value={columnMapping[header] || ""}
-                            onChange={(e) =>
-                              setColumnMapping((prev) => ({ ...prev, [header]: e.target.value }))
-                            }
-                            className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-transparent border-none"
-                          >
-                            <option value="">-- Skip --</option>
-                            <option value="description">Description</option>
-                            <option value="quantity">Quantity</option>
-                            <option value="unit">Unit</option>
-                            <option value="rate">Rate</option>
-                            <option value="sizeInch">Size (Inch)</option>
-                            <option value="classRating">Class Rating</option>
-                            <option value="remarks">Remarks</option>
-                            <option value="serialNo">Serial No</option>
-                          </select>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="flex gap-3">
-                      <motion.button
-                        whileHover={{ scale: 1.02 }}
-                        whileTap={{ scale: 0.98 }}
-                        onClick={applyColumnMapping}
-                        className="flex-1 glass-hover px-4 py-3 rounded-xl font-medium flex items-center justify-center gap-2 bg-primary text-white hover:bg-primary-hover"
-                      >
-                        <Loader2 className="w-5 h-5" />
-                        Import Mapped Data
-                      </motion.button>
-                      <motion.button
-                        whileHover={{ scale: 1.02 }}
-                        whileTap={{ scale: 0.98 }}
-                        onClick={() => setImportStatus("idle")}
-                        className="flex-1 glass-hover px-4 py-3 rounded-xl font-medium flex items-center justify-center gap-2 text-text-secondary hover:text-text-primary"
-                      >
-                        Back
-                      </motion.button>
-                    </div>
-                  </div>
-                ) : importStatus === "complete" ? (
-                  <div className="space-y-4 text-center">
-                    <CheckCircle className="w-16 h-16 mx-auto text-success" />
-                    <p className="font-medium text-text-primary">Import Complete!</p>
-                    <p className="text-sm text-text-muted">
-                      {importType === "quotation" ? "Quotation" : "Line items"} imported successfully
-                    </p>
-                    <motion.button
-                      whileHover={{ scale: 1.02 }}
-                      whileTap={{ scale: 0.98 }}
-                      onClick={() => {
-                        setShowImportDialog(false)
-                        setImportSources([])
-                        setImportRows([])
-                        setImportWarnings([])
-                        setImportedData(null)
-                        setColumnMapping({})
-                        setImportProgress(0)
-                        setImportStatus("idle")
-                      }}
-                      className="w-full glass-hover px-4 py-3 rounded-xl font-medium flex items-center justify-center gap-2 bg-primary text-white hover:bg-primary-hover"
-                    >
-                      Done
-                    </motion.button>
-                  </div>
                 ) : importStatus === "error" ? (
-                  <div className="space-y-4 text-center">
-                    <AlertCircle className="w-16 h-16 mx-auto text-error" />
+                  <div className="space-y-4 text-center py-6">
+                    <AlertCircle className="w-14 h-14 mx-auto text-error" />
                     <p className="font-medium text-text-primary">Import Failed</p>
                     <p className="text-sm text-text-muted">
-                      {importWarnings.join(" · ") || "An error occurred during import"}
+                      {importWarnings.join(" · ") || "Could not read selected file"}
                     </p>
-                    <motion.button
-                      whileHover={{ scale: 1.02 }}
-                      whileTap={{ scale: 0.98 }}
+                    <button
+                      type="button"
                       onClick={() => setImportStatus("idle")}
-                      className="w-full glass-hover px-4 py-3 rounded-xl font-medium flex items-center justify-center gap-2 text-error hover:bg-error/10 hover:border-error/30"
+                      className="glass-hover px-5 py-2.5 rounded-xl font-medium text-error border border-error/30"
                     >
                       Try Again
-                    </motion.button>
+                    </button>
                   </div>
-                ) : null}
+                ) : (
+                  <div
+                    className="glass-hover border-2 border-dashed border-border-subtle rounded-xl p-10 text-center cursor-pointer hover:border-primary/50 transition-colors"
+                    onClick={() => {
+                      if (window.electronAPI?.showOpenDialog) void handleElectronImportFile()
+                      else fileInputRef.current?.click()
+                    }}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      const files = Array.from(e.dataTransfer.files || [])
+                      if (files.length > 0) {
+                        void loadImportSources(files.map((file) => ({ kind: "file" as const, file, name: file.name })))
+                      }
+                    }}
+                  >
+                    <Upload className="w-12 h-12 mx-auto text-text-muted mb-4" />
+                    <p className="text-text-secondary mb-2">Select equipment list files or drop them here</p>
+                    <p className="text-xs text-text-muted">
+                      Supports Excel (.xlsx/.xls), CSV, PDF & JSON · Opens interactive preview with AI Smart Parse & Pricebook auto-matching
+                    </p>
+                  </div>
+                )}
               </div>
             </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Interactive Equipment & Rate Preview Modal */}
+      {previewPayload && (
+        <ImportPreviewModal
+          isOpen={showPreviewModal}
+          sources={importSources}
+          initialPayload={previewPayload}
+          initialMode={importType}
+          companies={companies}
+          priceBook={priceBook}
+          activeCompanyId={matchedCompanyId}
+          onClose={() => setShowPreviewModal(false)}
+          onCommit={handlePreviewCommit}
+        />
+      )}
+
+      {/* Document Print / Export Preview Modal */}
+      <AnimatePresence>
+        {showDocPreview && (
+          <QuotationDocumentPreviewModal
+            quote={exportableQuote()}
+            settings={settings}
+            onClose={() => setShowDocPreview(false)}
+            onExportPdf={() => void handleExportPDF()}
+            onExportExcel={() => void handleExportExcel()}
+          />
+        )}
+      </AnimatePresence>
     </>
   )
 }
+
+function QuotationDocumentPreviewModal({
+  quote,
+  settings,
+  onClose,
+  onExportPdf,
+  onExportExcel,
+}: {
+  quote: Quotation
+  settings: AppSettings
+  onClose: () => void
+  onExportPdf: () => void
+  onExportExcel: () => void
+}) {
+  const { user, signInWithGoogle, getIdToken } = useGoogleAuth()
+  const { addToast } = useStore()
+  const [coverDraft, setCoverDraft] = useState<{ subject: string; body: string } | null>(null)
+  const [loadingCover, setLoadingCover] = useState(false)
+
+  const handleGenerateCoverEmail = async () => {
+    if (loadingCover) return
+    let token = await getIdToken()
+    if (!token) {
+      const signedIn = await signInWithGoogle()
+      if (!signedIn) return
+      token = await signedIn.getIdToken()
+    }
+    if (!token) return
+    setLoadingCover(true)
+    try {
+      const res = await requestAIAssist(token, "cover-email", {
+        quoteNumber: quote.quoteNumber,
+        companyName: quote.client?.company || "",
+        attnTo: quote.attnTo || quote.client?.name || "",
+        project: quote.project || "",
+        location: quote.location || "",
+        itemCount: quote.items?.length || 0,
+        subtotal: quote.subtotal,
+        total: quote.total,
+        validityDays: settings.defaults.validityDays,
+      })
+      if (res.emailSubject || res.emailBody) {
+        setCoverDraft({
+          subject: res.emailSubject || `Quotation ${quote.quoteNumber}`,
+          body: res.emailBody || "",
+        })
+      }
+    } catch (error) {
+      addToast({
+        type: "error",
+        title: "Cover Email Failed",
+        message: error instanceof Error ? error.message : "Could not draft cover email",
+      })
+    } finally {
+      setLoadingCover(false)
+    }
+  }
+
+  const isValve = quote.type === "valve"
+  const useWhiteLetterhead =
+    isValve || settings.letterhead?.documentFormat === "valve-test"
+  const heading = (quote.pdfHeading || "").trim() || defaultPdfHeading(quote.type)
+  const displayHeading =
+    quote.revised && !/\brevised\b/i.test(heading) ? `${heading} (REVISED)` : heading
+  const companyName = (quote.client?.company || quote.client?.name || "").trim() || "Company Name Required"
+  const attnTo = (quote.attnTo || quote.client?.name || "").trim()
+
+  const showBanner = settings.letterhead?.showLogo !== false
+  const showHeader = showBanner && settings.letterhead?.showHeaderImage !== false
+  const showFooter = showBanner && settings.letterhead?.showFooterImage !== false
+  const showWatermark = settings.letterhead?.showWatermark !== false
+  const wmOpacity = Math.min(0.5, Math.max(0.04, settings.letterhead?.watermarkOpacity ?? 0.1))
+  const wmScale = Math.min(1.5, Math.max(0.4, settings.letterhead?.watermarkScale ?? 1))
+  const wmPos = settings.letterhead?.watermarkPosition ?? "center"
+  const wmPlacementClass =
+    wmPos === "top-left"
+      ? "items-start justify-start p-10"
+      : wmPos === "top-right"
+        ? "items-start justify-end p-10"
+        : wmPos === "bottom-left"
+          ? "items-end justify-start p-10"
+          : wmPos === "bottom-right"
+            ? "items-end justify-end p-10"
+            : "items-center justify-center"
+
+  const customHeader = (settings.letterhead?.headerImage || "").trim()
+  const customFooter = (settings.letterhead?.footerImage || "").trim()
+  const customWatermark = (settings.letterhead?.watermarkImage || "").trim()
+  const sigSrc = signatureSource(quote, settings)
+
+  const totalQty = (quote.items || []).reduce((s, i) => s + (Number(i.quantity) || 0), 0)
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Quotation Document Preview"
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.96, y: 16 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 16 }}
+        className="glass-elevated w-full max-w-4xl max-h-[92vh] rounded-2xl border border-border-default shadow-elevated flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-3.5 border-b border-border-subtle flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h3 className="text-base font-semibold text-text-primary">Document Preview</h3>
+            <p className="text-xs text-text-muted">
+              {useWhiteLetterhead ? "Valve Hydro Test Letterhead" : "UIC Official Navy Format"} · {quote.quoteNumber}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleGenerateCoverEmail()}
+              disabled={loadingCover}
+              className="glass-hover px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 text-primary border border-primary/25 disabled:opacity-50"
+              title={user ? "Draft cover email with Gemini" : "Sign in with Google to draft cover email"}
+            >
+              {loadingCover ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              AI Cover Email
+            </button>
+            <button
+              type="button"
+              onClick={onExportExcel}
+              className="glass-hover px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 text-text-primary border border-border-subtle"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export Excel
+            </button>
+            <button
+              type="button"
+              onClick={onExportPdf}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 bg-primary text-white hover:bg-primary-hover"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Export PDF
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="glass-hover p-1.5 rounded-lg text-text-muted hover:text-text-primary"
+              aria-label="Close preview"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {coverDraft && (
+          <div className="px-5 py-3 border-b border-border-subtle bg-primary/5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-primary flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" />
+                {coverDraft.subject}
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(`Subject: ${coverDraft.subject}\n\n${coverDraft.body}`)
+                    addToast({ type: "success", title: "Copied", message: "Cover email copied to clipboard" })
+                  }}
+                  className="text-xs font-medium text-primary hover:underline"
+                >
+                  Copy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCoverDraft(null)}
+                  className="text-xs text-text-muted hover:text-text-primary"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+            <p className="text-xs text-text-secondary whitespace-pre-line">{coverDraft.body}</p>
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto p-4 md:p-6 bg-slate-900/20">
+          <div className="relative mx-auto max-w-[790px] bg-white text-slate-900 rounded-lg shadow-xl overflow-hidden border border-slate-200">
+            {/* Watermark Overlay */}
+            {showWatermark && (
+              <div className={`pointer-events-none absolute inset-0 flex ${wmPlacementClass} z-0`}>
+                <img
+                  src={customWatermark || "./assets/aistudio/letter_head_UIC_bec4c0c3.png"}
+                  alt=""
+                  className="max-w-[260px] max-h-[160px] object-contain"
+                  style={{ opacity: wmOpacity, transform: `scale(${wmScale})` }}
+                />
+              </div>
+            )}
+
+            {/* Header */}
+            {showHeader && (
+              <div className="relative z-10">
+                {customHeader ? (
+                  <div className="px-5 pt-3">
+                    <img src={customHeader} alt="Custom letterhead header" className="w-full max-h-24 object-contain" />
+                  </div>
+                ) : !useWhiteLetterhead ? (
+                  <div className="bg-[#1D3B8B] text-white px-6 py-4 flex items-center justify-between gap-4">
+                    <div className="text-left">
+                      <p className="text-base font-bold tracking-wide">{(settings.company.name || "UNIVERSAL INSPECTION CO. LTD.").toUpperCase()}</p>
+                      <p className="text-xs text-slate-200 mt-0.5">CR No. {settings.company.vatNumber || "2055011643"} · {settings.company.website || "www.ui.com.sa"}</p>
+                    </div>
+                    <p className="text-sm font-bold text-right">الشركة العالمية لخدمات التفتيش المحدودة</p>
+                  </div>
+                ) : (
+                  <div className="px-5 pt-3">
+                    <img
+                      src="./assets/aistudio/letter_head_UIC_bec4c0c3.png"
+                      alt="UIC Letterhead"
+                      className="w-full max-h-24 object-contain"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Body */}
+            <div className="relative z-10 px-6 py-5 space-y-4 text-xs">
+              <div
+                className={`py-1.5 px-3 text-center font-bold text-sm ${
+                  useWhiteLetterhead
+                    ? "bg-slate-200 border border-slate-800 text-slate-900 font-serif"
+                    : "bg-[#1D3B8B] text-white"
+                }`}
+              >
+                {displayHeading}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 font-semibold">
+                <div className="space-y-1">
+                  <p>
+                    <span className={useWhiteLetterhead ? "text-red-600" : "text-[#1D3B8B]"}>Attn To: </span>
+                    <span>{attnTo || "-"}</span>
+                  </p>
+                  <p>{companyName}</p>
+                  <p>Location: {quote.location || "-"}</p>
+                  {quote.project && (
+                    <p className={useWhiteLetterhead ? "text-red-600" : "text-[#1D3B8B]"}>
+                      Project: {quote.project}
+                    </p>
+                  )}
+                </div>
+                <div className="space-y-1 text-right">
+                  <p>Ref.: {quote.ref || quote.quoteNumber}</p>
+                  <p>Date: {formatDate(quote.date)}</p>
+                </div>
+              </div>
+
+              <div className="font-semibold leading-relaxed text-slate-800">
+                <p>Dear Sir, Thank you very much for your inquiry regarding our services.</p>
+                <p className="mt-0.5 font-normal">
+                  {quote.introParagraph &&
+                  quote.introParagraph.trim() !== "We are pleased to submit our quotation for the following services:"
+                    ? quote.introParagraph
+                    : "We appreciate the opportunity to assist your esteemed organization and look forward to the possibility of serving your needs with the highest standards of quality and performance."}
+                </p>
+              </div>
+
+              {/* Table */}
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse border border-slate-400 text-xs">
+                  <thead>
+                    <tr className={useWhiteLetterhead ? "bg-slate-200 text-slate-900" : "bg-[#1D3B8B] text-white"}>
+                      <th className="border border-slate-400 px-2 py-1.5 text-center w-10">S No</th>
+                      <th className="border border-slate-400 px-2 py-1.5 text-left">Description</th>
+                      {isValve && (
+                        <>
+                          <th className="border border-slate-400 px-2 py-1.5 text-center">SIZE (Inch)</th>
+                          <th className="border border-slate-400 px-2 py-1.5 text-center">Class</th>
+                        </>
+                      )}
+                      <th className="border border-slate-400 px-2 py-1.5 text-center w-14">Qty</th>
+                      <th className="border border-slate-400 px-2 py-1.5 text-right">
+                        Unit Rate (SAR){isValve ? ` ${quote.rateNote || "(Pass or Fail)"}` : ""}
+                      </th>
+                      <th className="border border-slate-400 px-2 py-1.5 text-right">
+                        Amount (SAR){isValve ? ` ${quote.rateNote || "(Pass or Fail)"}` : ""}
+                      </th>
+                      {isValve && <th className="border border-slate-400 px-2 py-1.5 text-left">Remarks</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(quote.items || []).map((item, idx) => (
+                      <tr key={item.id}>
+                        <td className="border border-slate-400 px-2 py-1.5 text-center">{idx + 1}</td>
+                        <td className="border border-slate-400 px-2 py-1.5">
+                          {item.description}
+                          {item.serialNo ? <div className="text-[11px] text-slate-600">S/N: {item.serialNo}</div> : null}
+                        </td>
+                        {isValve && (
+                          <>
+                            <td className="border border-slate-400 px-2 py-1.5 text-center">{item.sizeInch || "-"}</td>
+                            <td className="border border-slate-400 px-2 py-1.5 text-center">{item.classRating || "-"}</td>
+                          </>
+                        )}
+                        <td className="border border-slate-400 px-2 py-1.5 text-center tabular-nums">{item.quantity}</td>
+                        <td className="border border-slate-400 px-2 py-1.5 text-right tabular-nums">{formatNumber(item.rate || 0)}</td>
+                        <td className="border border-slate-400 px-2 py-1.5 text-right tabular-nums font-medium">{formatNumber(item.amount || 0)}</td>
+                        {isValve && <td className="border border-slate-400 px-2 py-1.5">{item.remarks || ""}</td>}
+                      </tr>
+                    ))}
+
+                    {!isValve ? (
+                      <>
+                        <tr className="font-bold">
+                          <td className="border border-slate-400 px-2 py-1" />
+                          <td className="border border-slate-400 px-2 py-1 text-right text-[#1D3B8B]">REQUESTED TOTAL QUANTITIES</td>
+                          <td className="border border-slate-400 px-2 py-1 text-center tabular-nums">{totalQty}</td>
+                          <td className="border border-slate-400 px-2 py-1" />
+                          <td className="border border-slate-400 px-2 py-1" />
+                        </tr>
+                        <tr className="font-bold">
+                          <td className="border border-slate-400 px-2 py-1" />
+                          <td colSpan={3} className="border border-slate-400 px-2 py-1 text-right">Total Amount</td>
+                          <td className="border border-slate-400 px-2 py-1 text-right tabular-nums">{formatNumber(quote.subtotal)}</td>
+                        </tr>
+                        <tr className="font-bold">
+                          <td className="border border-slate-400 px-2 py-1" />
+                          <td colSpan={3} className="border border-slate-400 px-2 py-1 text-right">Vat Amount {quote.vat || 15}%</td>
+                          <td className="border border-slate-400 px-2 py-1 text-right tabular-nums">{formatNumber(quote.tax)}</td>
+                        </tr>
+                        <tr className="font-bold bg-[#1D3B8B] text-white">
+                          <td className="border border-slate-400 px-2 py-1.5" />
+                          <td colSpan={3} className="border border-slate-400 px-2 py-1.5 text-right">Net Total Amount</td>
+                          <td className="border border-slate-400 px-2 py-1.5 text-right tabular-nums">{formatNumber(quote.total)}</td>
+                        </tr>
+                      </>
+                    ) : (
+                      <tr>
+                        <td className="border border-slate-400 px-2 py-1.5" />
+                        <td colSpan={6} className="border border-slate-400 px-2 py-1.5 text-center font-bold text-red-600">
+                          {quote.vatNote || "15% VAT will be added to all invoices"}
+                        </td>
+                        <td className="border border-slate-400 px-2 py-1.5" />
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Terms / Scope */}
+              {isValve ? (
+                <div className="space-y-3 text-[11px] leading-relaxed">
+                  <div>
+                    <p className="font-bold underline mb-1">The above Price is inclusive of the following-UIC SCOPE OF WORK</p>
+                    {(quote.scopeOfWork?.length ? quote.scopeOfWork : DEFAULT_SCOPE_OF_WORK).map((line, i) => (
+                      <p key={i}>{i + 1}) {line}</p>
+                    ))}
+                  </div>
+                  <div>
+                    <p className="font-bold underline mb-1">Provisions by {companyName}:</p>
+                    {(quote.clientProvisions?.length ? quote.clientProvisions : DEFAULT_CLIENT_PROVISIONS).map((line, i) => (
+                      <p key={i} className={/\bvat\b/i.test(line) ? "text-red-600 font-medium" : ""}>
+                        {i + 1}) {line}
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3 text-[11px] leading-relaxed">
+                  <div>
+                    <p className="font-bold text-[#1D3B8B] border-b border-[#1D3B8B] pb-0.5 mb-1">Terms & Conditions:</p>
+                    {numberedLines(quote.terms, DEFAULT_TERMS, 9).map((line, i) => (
+                      <p key={i}>{i + 1}) {line}</p>
+                    ))}
+                  </div>
+                  <div>
+                    <p className="font-bold text-[#1D3B8B] border-b border-[#1D3B8B] pb-0.5 mb-1">Important Note:</p>
+                    {numberedLines(quote.notes, DEFAULT_IMPORTANT_NOTES, 3).map((line, i) => (
+                      <p key={i}>{i + 1}) {line}</p>
+                    ))}
+                  </div>
+                  <div>
+                    <p className="font-bold text-[#1D3B8B] border-b border-[#1D3B8B] pb-0.5 mb-1">Confidentiality:</p>
+                    <p>{CONFIDENTIALITY_NOTE}</p>
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-2 space-y-1 text-[11px]">
+                <p className="whitespace-pre-line">{quote.closingNote || CLOSING_NOTE}</p>
+                <p className="font-bold pt-1">
+                  {useWhiteLetterhead ? "With Thanks & Best Regards," : "Thanks & Best Regards,"}
+                </p>
+                {signatureEnabled(quote, settings) && (
+                  <div className="pt-2 space-y-0.5">
+                    {sigSrc && (
+                      <img src={sigSrc} alt="Signature" className="h-12 object-contain" />
+                    )}
+                    <p className="font-bold">{signatureName(quote, settings)}</p>
+                    {signatureDesignation(quote, settings) && (
+                      <p className="text-slate-600">{signatureDesignation(quote, settings)}</p>
+                    )}
+                    <p className="text-slate-600">{settings.company.name}</p>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Footer */}
+            {showFooter && (
+              <div className="relative z-10">
+                {customFooter ? (
+                  <div className="px-5 pb-3">
+                    <img src={customFooter} alt="Custom letterhead footer" className="w-full max-h-20 object-contain" />
+                  </div>
+                ) : !useWhiteLetterhead ? (
+                  <div className="bg-[#1D3B8B] text-white px-6 py-2.5 flex items-center justify-between text-[11px]">
+                    <span>{settings.company.address || "P.O. Box No. 2072, Jubail 31951, K.S.A."}</span>
+                    <span>{settings.company.website || "www.ui.com.sa"}</span>
+                  </div>
+                ) : (
+                  <div className="px-5 pb-3">
+                    <img
+                      src="./assets/aistudio/letter_foot_UIC_8f7778cc.png"
+                      alt="UIC Footer"
+                      className="w-full max-h-16 object-contain"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </motion.div>
+    </motion.div>
+  )
+}
+

@@ -12,14 +12,35 @@ export interface PriceBookImportDraft {
   category: string
   unit: string
   rate: number
+  hasFileRate?: boolean
   taxRate: number
   serviceRef: string
   companyId: string
+  companyName?: string
+}
+
+export interface FlaggedPriceBookRow {
+  rowIndex: number
+  description: string
+  category: string
+  unit: string
+  rate: number
+  taxRate: number
+  serviceRef: string
+  companyName: string
+  reason: string
+  raw: Record<string, unknown>
 }
 
 export interface NormalizedImport {
   drafts: PriceBookImportDraft[]
+  flagged?: FlaggedPriceBookRow[]
   invalid: number
+}
+
+export interface PriceBookMatchResult {
+  item: PriceBookItem
+  score: number
 }
 
 export interface PriceBookMergeResult {
@@ -36,16 +57,21 @@ const isRecord = (value: unknown): value is UnknownRecord =>
 
 const normalizeKey = (key: string) => key.trim().toLowerCase().replace(/[^a-z0-9]/g, '')
 
-const HEADER_ALIASES: Record<keyof PriceBookImportDraft | 'company', string[]> = {
+const HEADER_ALIASES: Record<Exclude<keyof PriceBookImportDraft, 'companyName' | 'hasFileRate'> | 'company', string[]> = {
   description: [
     'description', 'itemdescription', 'item', 'name', 'particulars', 'details',
     'product', 'productname', 'service', 'servicedescription', 'title',
+    'equipment', 'equipmentdescription', 'workdescription', 'scope',
   ],
   category: ['category', 'type', 'group', 'itemcategory', 'servicecategory', 'class'],
   unit: ['unit', 'uom', 'unitofmeasure', 'units'],
   rate: [
-    'rate', 'price', 'unitprice', 'unitrate', 'value', 'cost', 'amount',
-    'sar', 'ratesar', 'pricesar', 'rateaed', 'priceaed',
+    'rate', 'price', 'unitprice', 'unitrate', 'uniterate',
+    'unitrateinsar', 'unitrateinsr', 'uniterateinsr', 'uniterateinsar',
+    'rateinsar', 'rateinsr', 'ratesar', 'pricesar', 'unitpriceinsar', 'unitpriceinsr',
+    'unitratepassorfail', 'uniteratepassorfail', 'unitrateinsarpassorfail',
+    'uniterateinsrpassorfail', 'passorfail',
+    'charges', 'fee', 'sr', 'sar', 'value', 'cost', 'amount', 'rateaed', 'priceaed',
   ],
   taxRate: ['taxrate', 'vat', 'vatrate', 'tax', 'taxpercent', 'vatpercent'],
   serviceRef: [
@@ -53,10 +79,14 @@ const HEADER_ALIASES: Record<keyof PriceBookImportDraft | 'company', string[]> =
     'code', 'itemcode', 'sdahref', 'serialno',
   ],
   companyId: ['companyid'],
-  company: ['company', 'companyname', 'branch', 'entity', 'division'],
+  company: [
+    'company', 'companyname', 'branch', 'entity', 'division',
+    'client', 'clientname', 'customer', 'customername', 'clientcompany',
+    'buyer', 'vendor', 'attnto', '__detectedcompany',
+  ],
 }
 
-/** Parses numbers written as "SAR 1,250.50", "1 250,50", "(25)", "15%" etc. */
+/** Parses numbers written as "SAR 1,250.50", "350/-", "1 250,50 SR", "(25)", "15%" etc. */
 export function parseNumeric(value: unknown): number {
   if (typeof value === 'number') return Number.isFinite(value) ? value : NaN
   if (value === null || value === undefined) return NaN
@@ -66,9 +96,12 @@ export function parseNumeric(value: unknown): number {
   let negative = false
   if (/^\(.*\)$/.test(text)) {
     negative = true
-    text = text.slice(1, -1)
+    text = text.slice(1, -1).trim()
   }
+  // Strip Indian/Middle-East invoice suffix "/-" before stripping characters so it isn't parsed as negative
+  text = text.replace(/\/\s*-\s*$/g, '').trim()
   text = text.replace(/[^0-9.,+\-]/g, '')
+  if (!text || text === '-' || text === '+' || text === '.') return NaN
 
   // Handle both 1,234.56 and 1.234,56 layouts.
   const lastComma = text.lastIndexOf(',')
@@ -126,27 +159,164 @@ export function extractRowsFromParsedJson(data: unknown): UnknownRecord[] {
   return []
 }
 
+export function normalizeCompanyKey(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+export function resolveCompanySlug(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'imported'
+}
+
+function tokenizeForMatch(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/["'“”″]/g, ' inch ')
+    .replace(/[^a-z0-9/.]+/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0 && !['the', 'and', 'for', 'with', 'of', 'in', 'to', 'a', 'an'].includes(t))
+}
+
 /**
- * Converts loose spreadsheet/JSON rows into validated price book drafts.
- * Rows without a description or a numeric rate are counted as invalid.
+ * Fuzzy-matches an equipment description (plus optional valve size/class/unit)
+ * against a company's Price Book entries.
  */
-export function normalizeImportedRows(
+export function matchPriceBookItem(
+  query: {
+    description: string
+    sizeInch?: string
+    classRating?: string
+    unit?: string
+  },
+  priceBook: PriceBookItem[],
+  companyId?: string,
+  minScore = 0.45,
+): PriceBookMatchResult | null {
+  const desc = (query.description || '').trim()
+  if (!desc || priceBook.length === 0) return null
+
+  const pool = companyId
+    ? priceBook.filter((item) => (item.companyId || DEFAULT_COMPANY_ID) === companyId)
+    : priceBook
+  if (pool.length === 0) return null
+
+  const normQuery = desc.toLowerCase().replace(/\s+/g, ' ')
+  const queryCombined = [desc, query.sizeInch, query.classRating].filter(Boolean).join(' ')
+  const queryTokens = new Set(tokenizeForMatch(queryCombined))
+  const normSize = (query.sizeInch || '').toLowerCase().replace(/["'\s]/g, '')
+  const normClass = (query.classRating || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+
+  let bestMatch: PriceBookMatchResult | null = null
+
+  for (const item of pool) {
+    const itemDesc = (item.description || '').trim()
+    if (!itemDesc) continue
+    const normItem = itemDesc.toLowerCase().replace(/\s+/g, ' ')
+    const itemFull = `${itemDesc} ${item.serviceRef || ''} ${item.category || ''}`
+    const itemTokens = new Set(tokenizeForMatch(itemFull))
+
+    let score = 0
+    if (normItem === normQuery) {
+      score = 0.96
+    } else {
+      let intersection = 0
+      for (const token of queryTokens) {
+        if (itemTokens.has(token)) {
+          intersection += 1
+        } else {
+          // Partial prefix match for stemmed tokens like calibrate / calibration
+          for (const candidateToken of itemTokens) {
+            if (
+              token.length >= 4 &&
+              candidateToken.length >= 4 &&
+              (candidateToken.startsWith(token.slice(0, 4)) || token.startsWith(candidateToken.slice(0, 4)))
+            ) {
+              intersection += 0.65
+              break
+            }
+          }
+        }
+      }
+      const union = new Set([...queryTokens, ...itemTokens]).size || 1
+      const jaccard = intersection / union
+      const recall = intersection / (queryTokens.size || 1)
+      score = jaccard * 0.6 + recall * 0.4
+
+      if (normQuery.length >= 5 && (normItem.includes(normQuery) || normQuery.includes(normItem))) {
+        score = Math.max(score, 0.72)
+      }
+    }
+
+    const itemLower = itemFull.toLowerCase()
+    if (normSize) {
+      const sizeMatched =
+        itemLower.includes(`size ${normSize}`) ||
+        itemLower.includes(`${normSize}"`) ||
+        itemLower.includes(`${normSize} inch`) ||
+        itemTokens.has(normSize)
+      if (sizeMatched) {
+        score += 0.14
+      } else {
+        const otherSize = itemFull.match(/(?:size\s*|(\d+(?:\.\d+)?)\s*(?:"|inch))/i)
+        if (otherSize && otherSize[1] && otherSize[1].toLowerCase() !== normSize) {
+          score -= 0.15
+        }
+      }
+    }
+
+    if (normClass) {
+      const classMatched =
+        itemLower.includes(`class ${normClass}`) ||
+        itemLower.includes(`${normClass}#`) ||
+        itemTokens.has(normClass)
+      if (classMatched) {
+        score += 0.1
+      } else {
+        const otherClass = itemFull.match(/\bclass\s*([a-z0-9]+)/i)
+        if (otherClass && otherClass[1] && otherClass[1].toLowerCase() !== normClass) {
+          score -= 0.12
+        }
+      }
+    }
+
+    if (query.unit && item.unit && query.unit.toUpperCase() === item.unit.toUpperCase()) {
+      score += 0.04
+    }
+
+    const clamped = Math.min(1, Math.max(0, score))
+    if (clamped >= minScore && (!bestMatch || clamped > bestMatch.score)) {
+      bestMatch = { item, score: clamped }
+    }
+  }
+
+  return bestMatch
+}
+
+/**
+ * Converts loose spreadsheet/JSON rows into price book drafts and separates
+ * flagged rows (e.g., missing rates or descriptions) for recovery in the Preview Modal.
+ */
+export function normalizeImportedRowsWithFlagged(
   rows: UnknownRecord[],
-  options: { companyId: string; defaultTaxRate?: number },
-): NormalizedImport {
+  options: {
+    companyId: string
+    defaultCompanyName?: string
+    defaultTaxRate?: number
+    allowMissingRate?: boolean
+  },
+): { drafts: PriceBookImportDraft[]; flagged: FlaggedPriceBookRow[]; invalid: number } {
   const defaultTaxRate = Number.isFinite(options.defaultTaxRate)
     ? Number(options.defaultTaxRate)
     : DEFAULT_TAX_RATE
   const drafts: PriceBookImportDraft[] = []
+  const flagged: FlaggedPriceBookRow[] = []
   let invalid = 0
 
-  for (const row of rows) {
+  rows.forEach((row, rowIndex) => {
     const description = String(pickField(row, HEADER_ALIASES.description) ?? '').trim()
-    const rate = parseNumeric(pickField(row, HEADER_ALIASES.rate))
-    if (!description || !Number.isFinite(rate)) {
-      invalid += 1
-      continue
-    }
+    const rawRate = parseNumeric(pickField(row, HEADER_ALIASES.rate))
+    const hasFileRate = Number.isFinite(rawRate) && rawRate > 0
+    const rate = Number.isFinite(rawRate) ? Math.max(0, rawRate) : NaN
 
     const taxValue = parseNumeric(pickField(row, HEADER_ALIASES.taxRate))
     const taxRate = Number.isFinite(taxValue)
@@ -157,19 +327,81 @@ export function normalizeImportedRows(
     const unit = String(pickField(row, HEADER_ALIASES.unit) ?? '').trim() || 'PCS'
     const serviceRef = String(pickField(row, HEADER_ALIASES.serviceRef) ?? '').trim()
     const rowCompanyId = String(pickField(row, HEADER_ALIASES.companyId) ?? '').trim()
+    const rawCompanyName = String(pickField(row, HEADER_ALIASES.company) ?? '').trim()
+    const cleanCompanyName =
+      rawCompanyName && !/^(unknown client|unknown|n\/a|na|none|-+)$/i.test(rawCompanyName)
+        ? rawCompanyName
+        : options.defaultCompanyName || ''
+
+    if (!description) {
+      invalid += 1
+      flagged.push({
+        rowIndex,
+        description: Object.values(row).map((v) => String(v ?? '').trim()).filter(Boolean).join(' | ').slice(0, 120) || '(Empty description)',
+        category,
+        unit,
+        rate: Number.isFinite(rate) ? rate : 0,
+        taxRate,
+        serviceRef,
+        companyName: cleanCompanyName,
+        reason: 'Missing description',
+        raw: row,
+      })
+      return
+    }
+
+    if (!Number.isFinite(rate)) {
+      if (options.allowMissingRate) {
+        drafts.push({
+          description,
+          category,
+          unit,
+          rate: 0,
+          hasFileRate: false,
+          taxRate,
+          serviceRef,
+          companyId: rowCompanyId || options.companyId,
+          companyName: cleanCompanyName,
+        })
+      } else {
+        invalid += 1
+        flagged.push({
+          rowIndex,
+          description,
+          category,
+          unit,
+          rate: 0,
+          taxRate,
+          serviceRef,
+          companyName: cleanCompanyName,
+          reason: 'Missing or unparsed unit rate',
+          raw: row,
+        })
+      }
+      return
+    }
 
     drafts.push({
       description,
       category,
       unit,
-      rate: Math.max(0, rate),
+      rate,
+      hasFileRate: hasFileRate || rate === 0,
       taxRate,
       serviceRef,
       companyId: rowCompanyId || options.companyId,
+      companyName: cleanCompanyName,
     })
-  }
+  })
 
-  return { drafts, invalid }
+  return { drafts, flagged, invalid }
+}
+
+export function normalizeImportedRows(
+  rows: UnknownRecord[],
+  options: { companyId: string; defaultCompanyName?: string; defaultTaxRate?: number; allowMissingRate?: boolean },
+): NormalizedImport {
+  return normalizeImportedRowsWithFlagged(rows, options)
 }
 
 export const priceBookMatchKey = (

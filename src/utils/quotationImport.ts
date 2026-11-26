@@ -5,9 +5,9 @@ import type { Client, Quotation, QuotationItem, Settings } from '@/types'
 
 /**
  * Defensive, format-flexible import helpers shared by quotation, line-item and
- * price book imports. Parsers return loose row objects; mapping functions turn
- * those rows into typed items. Nothing here throws on empty or malformed input
- * except a scanned/empty PDF, which produces an explicit, user-facing error.
+ * price book imports. Supports deterministic Excel/CSV/JSON/PDF parsing with
+ * column-X PDF bucketing, multi-row headers, flagged-row recovery, and optional
+ * server-side Gemini AI extraction.
  */
 
 export type ImportSource =
@@ -17,7 +17,62 @@ export type ImportSource =
 type UnknownRecord = Record<string, unknown>
 
 export const SCANNED_PDF_MESSAGE =
-  'This PDF has little or no extractable text (it may be a scanned image). Use an Excel/CSV file or OCR the PDF first.'
+  'This PDF has little or no extractable text (it may be a scanned image). Try "Smart Parse with AI" or use an Excel/CSV file.'
+
+export interface ParsedImportRow {
+  id: string
+  include: boolean
+  sNo: number
+  description: string
+  sizeInch: string
+  classRating: string
+  quantity: number
+  unit: string
+  rate: number
+  amount: number
+  hasFileRate: boolean
+  rateSource: 'file' | 'pricebook' | 'manual'
+  matchedPriceBookId?: string
+  remarks: string
+  serialNo?: string
+  category: string
+  companyName: string
+  taxRate: number
+  raw?: UnknownRecord
+}
+
+export interface FlaggedImportRow {
+  id: string
+  rowIndex: number
+  rawText: string
+  reason: string
+  description: string
+  quantity: number
+  unit: string
+  rate: number
+  sizeInch: string
+  classRating: string
+  remarks: string
+  companyName: string
+  raw?: UnknownRecord
+}
+
+export interface ParsedEquipmentPayload {
+  items: ParsedImportRow[]
+  flagged: FlaggedImportRow[]
+  detectedCompanyName: string
+  quoteMeta: {
+    attnTo?: string
+    ref?: string
+    date?: string
+    location?: string
+    project?: string
+    quoteType?: 'standard' | 'valve'
+  }
+  warnings: string[]
+  usedAI?: boolean
+  isScannedPdf?: boolean
+}
 
 const isRecord = (value: unknown): value is UnknownRecord =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -68,36 +123,66 @@ function asStatusTracking(value: unknown): Quotation['statusTracking'] {
   return VALID_STATUS_TRACKING.find((status) => status.toLowerCase() === normalized) || 'Draft'
 }
 
+const VENDOR_NAME_RE =
+  /(?:universal\s+inspection|الشركة\s+العالمية|\buic\b(?:\s+co)?|ui\.com\.sa|2055011643|367\s*0515|344\s*888[12])/i
+
+export function isVendorName(value: string): boolean {
+  return VENDOR_NAME_RE.test(value.trim())
+}
+
 const NON_EQUIPMENT_PATTERNS: RegExp[] = [
   /\bsample\s*(holding|storage|retention|note|bottle|container)\b/i,
   /\bsamples?\b[^.]{0,60}\b(held|stored|retained|kept)\b/i,
   /\b(held|stored|retained|kept)\s+for\s+\d+\s+days?\b/i,
   /\bdays?\s+after\s+(collection|receipt|sampling)\b/i,
   /\bholding\s*(days|period|time|charges)\b/i,
-  /\bbottle\b/i,
-  /\b(terms\s*(and|&)?\s*conditions?|important\s+note|confidentiality|policy|clause)\b/i,
+  /\b(terms\s*(and|&)?\s*conditions?|important\s+note|confidentiality)\b/i,
   /^\s*(ref(erence)?\.?|ref\s*(no\.?)?|po\s*(no\.?)?|quote\s*(no\.?)?|quotation\s*(no\.?)?)\s*[:#-]?\s*[\w\-\/]+\s*$/i,
-  /^\s*(page\s*\d+|date\s*[:.]|attn\s*to\s*:)/i,
-  /\b(dear\s+sir|thanks\s*(and|&)?\s*best\s+regards|we\s+hope|purchase\s+order|vat\s+amount|net\s+total|total\s+amount)\b/i,
-  /^\s*\d{1,3}[.)]\s+[A-Za-z]/,
+  /^\s*(page\s*\d+(\s*of\s*\d+)?|date\s*[:.]|attn\s*to\s*:|location\s*:|project\s*:)/i,
+  /\b(dear\s+sir|thanks\s*(and|&)?\s*best\s+regards|with\s+thanks|we\s+are\s+pleased\s+to\s+submit|we\s+hope|vat\s+amount|net\s+total\s+amount|requested\s+total\s+quantities|vat\s+15%\s+will\s+be\s+added)\b/i,
+  /\b(universal\s+inspection\s+co|p\.?o\.?\s*box\s*no\.?\s*2072|cr\s*no\.?\s*2055011643|www\.ui\.com\.sa|iso\s*9001\s*:\s*2008|ohsas\s*18001|ukas\s+management)\b/i,
+  /^\s*(uic\s+scope\s+of\s+work|provisions\s+by\b|payment\s+terms\s*:|payment\s+mode\s*:|quotation\s+validity\s*:)\b/i,
 ]
 
-/** True for prose/policy/reference lines that must never become equipment rows. */
+/** True for prose/policy/letterhead lines that must never become equipment rows. */
 export function isNonEquipmentLine(value: string): boolean {
   const text = value.trim()
   if (!text) return true
   if (NON_EQUIPMENT_PATTERNS.some((pattern) => pattern.test(text))) return true
-  // A bare reference code/number with no description.
-  if (!/\s/.test(text) && /\d/.test(text) && text.length <= 30) return true
+  // Reject bare sequential row numbers or single punctuation symbols, while keeping equipment codes like PT-101
+  if (/^\d{1,5}$/.test(text)) return true
+  if (/^[^\w]+$/.test(text)) return true
   return false
 }
 
-/** Turns `88953-Powerline Solutions Gen.Cont.xlsx` into `Powerline Solutions Gen.Cont`. */
+const GENERIC_NAME_RE =
+  /^(sheet\s*\d*|price\s*book|pricebook|prices?|rates?|rate\s*card|rate\s*list|equipment(\s*list)?|items?|quotation|quote|import|list|data|export|format[\s_]*valve\s*test|serial\s*numbers?|all\s*companies|5)$/i
+
+/** True when a filename or sheet name is generic rather than a company/client identifier. */
+export function isGenericImportName(value: string): boolean {
+  const cleaned = value.trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ')
+  if (!cleaned || /^\d+$/.test(cleaned)) return true
+  return GENERIC_NAME_RE.test(cleaned)
+}
+
+/**
+ * Turns `95161-Mia_Arabia_Valve_Test.pdf`, `88953-Powerline Solutions Gen.Cont.xlsx`,
+ * or `UIC_L_5-Majan (9).pdf` into a clean editable company name.
+ */
 export function clientNameFromFileName(fileName: string): string {
   let name = fileName.replace(/\.[^.]+$/, '').replace(/^\uFEFF/, '')
-  name = name.replace(/^\s*\d{4,}\s*[-–—_:]\s*/, '').trim()
-  name = name.replace(/^\s*[A-Za-z]{1,4}\s*-?\s*\d{2,}\s*[-–—_:]\s*/, '').trim()
-  return name
+  // Strip copy suffix like " (9)" or " (1)"
+  name = name.replace(/\s*\(\d+\)\s*$/, '').trim()
+  // Replace underscores with spaces before stripping reference prefixes
+  name = name.replace(/_/g, ' ').replace(/\s+/g, ' ').trim()
+  // Strip UIC reference prefixes like "UIC L 5-" or "UIC-Q-1001-"
+  name = name.replace(/^\s*UIC\s*[-\s]*[A-Za-z]?\s*[-\s]*\d+\s*[-–—:]\s*/i, '').trim()
+  // Strip leading numeric job/quote reference codes like "95161-" or "88953 - "
+  name = name.replace(/^\s*\d{3,}\s*[-–—:]\s*/, '').trim()
+  // Strip short alphanumeric job codes like "QT-101-" or "ENQ 2026 -"
+  name = name.replace(/^\s*[A-Za-z]{1,4}\s*-?\s*\d{2,}\s*[-–—:]\s*/, '').trim()
+  name = name.replace(/\s+/g, ' ').trim()
+  return isVendorName(name) ? '' : name
 }
 
 /** Split a CSV row while honouring quoted cells, escaped quotes and CRLF. */
@@ -130,55 +215,72 @@ const ITEM_ALIASES: Record<string, string[]> = {
   description: [
     'description', 'item', 'itemdescription', 'equipment', 'equipmentdescription',
     'service', 'servicedescription', 'particulars', 'details', 'product',
-    'productname', 'name', 'workdescription',
+    'productname', 'name', 'workdescription', 'scope', 'instrument', 'instrumentname',
   ],
-  quantity: ['quantity', 'qty', 'q', 'nos', 'no', 'noofitems', 'sno', 'sno'],
+  sNo: ['sno', 'srno', 'slno', 'itemno', 'itemnumber', 'no'],
+  quantity: ['quantity', 'qty', 'q', 'nos', 'noofitems', 'pcs', 'count'],
   rate: [
-    'rate', 'unitrate', 'price', 'unitprice', 'unitrateinsar', 'unitrateinsr',
-    'rateinsar', 'ratesar', 'priceinsar', 'unitcost', 'cost',
+    'rate', 'unitrate', 'uniterate', 'price', 'unitprice',
+    'unitrateinsar', 'unitrateinsr', 'uniterateinsr', 'uniterateinsar',
+    'rateinsar', 'rateinsr', 'ratesar', 'priceinsar', 'priceinsr', 'pricesar',
+    'unitratepassorfail', 'uniteratepassorfail', 'unitrateinsrpassorfail',
+    'unitrateinsarpassorfail', 'uniterateinsrpassorfail', 'uniterateinsarpassorfail',
+    'unitratepassfail', 'unitcost', 'cost', 'charges', 'fee', 'sr', 'sar',
   ],
-  amount: ['amount', 'lineamount', 'total', 'totalamount', 'amountinsar', 'amountsar', 'value'],
+  amount: [
+    'amount', 'lineamount', 'total', 'totalamount', 'amountinsar', 'amountinsr',
+    'amountsar', 'amountpassorfail', 'amountinsrpassorfail', 'totalpassorfail', 'value',
+  ],
   unit: ['unit', 'uom', 'unitofmeasure', 'units'],
-  size: ['size', 'sizeinch', 'sizeinches', 'sizein', 'pipesize'],
-  class: ['class', 'classrating', 'rating', 'classratings'],
+  size: ['size', 'sizeinch', 'sizeinches', 'sizein', 'pipesize', 'valvesize', 'dn'],
+  class: ['class', 'classrating', 'rating', 'classratings', 'pressureclass'],
   remarks: ['remarks', 'remark', 'note', 'notes', 'comment', 'comments'],
   serial: ['serialno', 'serialnumber', 'serial', 'serno', 'sn', 'serialnumbers'],
   category: ['category', 'type', 'group', 'itemcategory', 'servicecategory'],
   taxRate: ['taxrate', 'vat', 'vatrate', 'tax', 'taxpercent', 'vatpercent'],
-  quoteNumber: ['quotenumber', 'quotationnumber', 'quoteno', 'quote', 'number', 'ref'],
+  quoteNumber: ['quotenumber', 'quotationnumber', 'quoteno', 'quote', 'number', 'ref', 'refno'],
   client: ['client', 'clientname', 'customer', 'customername', 'company', 'companyname', 'clientcompany', 'attnto', 'attn', 'buyer'],
   date: ['date', 'quotedate', 'quotationdate'],
 }
 
 function matchesAlias(cell: unknown, aliases: string[]): boolean {
   const key = normalizeKey(textValue(cell))
-  return Boolean(key && aliases.some((alias) => normalizeKey(alias) === key))
+  if (!key) return false
+  if (aliases.some((alias) => normalizeKey(alias) === key)) return true
+  // Flexible partial header matches for verbose multi-word columns
+  if (key.includes('uniterate') || key.includes('unitrate') || key.includes('unitprice')) {
+    return aliases === ITEM_ALIASES.rate
+  }
+  if (key.includes('description') || key.includes('equipment') || key.includes('particulars')) {
+    return aliases === ITEM_ALIASES.description
+  }
+  if (key.startsWith('size') && key.includes('inch')) {
+    return aliases === ITEM_ALIASES.size
+  }
+  if (key.startsWith('amount')) {
+    return aliases === ITEM_ALIASES.amount
+  }
+  return false
 }
 
 function isFooterRow(cells: unknown[]): boolean {
   if (cells.some((cell) => typeof cell === 'string' && cell.trim().startsWith('='))) return true
   const normalized = cells.map((cell) => textValue(cell).trim().toLowerCase())
   const footerLabels = new Set([
-    'total', 'grand total', 'subtotal', 'sub total', 'net total', 'total amount',
-    'summary', 'balance due', 'amount due', 'total qty', 'requested total quantities',
-    'vat amount', 'vat', 'tax', 'sum',
+    'total', 'grand total', 'subtotal', 'sub total', 'net total', 'net total amount',
+    'total amount', 'summary', 'balance due', 'amount due', 'total qty',
+    'requested total quantities', 'vat amount', 'vat amount 15%', 'vat', 'tax', 'sum',
   ])
   if (normalized.some((cell) => footerLabels.has(cell))) return true
-  return normalized.some((cell) => /^(total|subtotal|net total|grand total|vat|summary)\s*[:(]/i.test(cell))
+  return normalized.some((cell) =>
+    /^(total|subtotal|net total|grand total|vat amount|requested total|summary)\b/i.test(cell),
+  )
 }
 
-/**
- * Converts a raw spreadsheet/CSV matrix into records. The header row is
- * detected by scoring alias matches, so it can sit on row 8 (or later) and
- * column A may be blank. Footer/summary rows are dropped.
- */
-export function rowsFromMatrix(matrix: unknown[][]): UnknownRecord[] {
-  const usable = matrix.filter((row) => Array.isArray(row) && row.some((cell) => textValue(cell)))
-  if (usable.length === 0) return []
-
+function findHeaderIndex(usable: unknown[][]): number {
   let headerIndex = 0
   let bestScore = -1
-  const scanLimit = Math.min(usable.length, 40)
+  const scanLimit = Math.min(usable.length, 45)
   for (let index = 0; index < scanLimit; index += 1) {
     const cells = usable[index]
     const score = Object.values(ITEM_ALIASES).reduce(
@@ -191,24 +293,191 @@ export function rowsFromMatrix(matrix: unknown[][]): UnknownRecord[] {
     }
     if (score >= 4) break
   }
+  return bestScore >= 2 ? headerIndex : 0
+}
 
-  const headerCells = usable[headerIndex]
+/** True when row H+1 continues header labels from row H (e.g. "(Pass or Fail)", "(SAR)"). */
+function isHeaderContinuationRow(row: unknown[]): boolean {
+  const nonEmpty = row.map((c) => textValue(c)).filter(Boolean)
+  if (nonEmpty.length === 0) return false
+  // Continuation header rows must have no obvious equipment numbers/prices on their own
+  const hasPureNumbers = nonEmpty.some((cell) => /^\d+(\.\d+)?$/.test(cell))
+  if (hasPureNumbers) return false
+  return nonEmpty.some((cell) =>
+    /^\(.*\)$|pass\s*or\s*fail|in\s*s\.?a?\.?r\.?|inch|rating|remarks|qty/i.test(cell),
+  )
+}
+
+const COMPANY_LABEL_RE =
+  /^(client(?:\s*name)?|company(?:\s*name)?|customer(?:\s*name)?|buyer|vendor|entity|division|branch|attn\.?\s*to|m\/s)\s*[:\-]?\s*(.*)$/i
+
+function cleanDetectedCompanyName(value: string): string {
+  const cleaned = value.trim().replace(/^[:\-\s]+/, '').trim()
+  if (!cleaned || /^(unknown client|unknown|n\/a|na|none|-+)$/i.test(cleaned)) return ''
+  if (isVendorName(cleaned)) return ''
+  return cleaned
+}
+
+function extractMetaFromPreHeader(
+  matrix: unknown[][],
+  headerIndex: number,
+): ParsedEquipmentPayload['quoteMeta'] & { company?: string } {
+  const usable = matrix.filter((row) => Array.isArray(row) && row.some((cell) => textValue(cell)))
+  const preHeaderRows = usable.slice(0, Math.min(headerIndex || 15, 18))
+  const meta: ParsedEquipmentPayload['quoteMeta'] & { company?: string } = {}
+
+  for (const row of preHeaderRows) {
+    for (let col = 0; col < row.length; col += 1) {
+      const cellText = textValue(row[col])
+      if (!cellText) continue
+      const nextText = textValue(row[col + 1])
+
+      if (/^attn\.?\s*to\b/i.test(cellText)) {
+        const inline = cellText.replace(/^attn\.?\s*to\s*[:\-]?\s*/i, '').trim()
+        meta.attnTo = inline || nextText || meta.attnTo
+      } else if (/^ref\.?\b/i.test(cellText)) {
+        const inline = cellText.replace(/^ref\.?\s*(?:no\.?)?\s*[:\-]?\s*/i, '').trim()
+        meta.ref = inline || nextText || meta.ref
+      } else if (/^location\b/i.test(cellText)) {
+        const inline = cellText.replace(/^location\s*[:\-]?\s*/i, '').trim()
+        meta.location = inline || nextText || meta.location
+      } else if (/^project\b/i.test(cellText)) {
+        const inline = cellText.replace(/^project\s*[:\-]?\s*/i, '').trim()
+        meta.project = inline || nextText || meta.project
+      } else if (/^date\b/i.test(cellText)) {
+        const inline = cellText.replace(/^date\s*[:\-]?\s*/i, '').trim()
+        const iso = isoDate(inline || nextText, '')
+        if (iso) meta.date = iso
+      }
+
+      const companyMatch = cellText.match(COMPANY_LABEL_RE)
+      if (companyMatch && !meta.company) {
+        const candidate = cleanDetectedCompanyName(companyMatch[2] || nextText)
+        if (candidate && !/^attn/i.test(companyMatch[1])) {
+          meta.company = candidate
+        }
+      }
+    }
+  }
+  return meta
+}
+
+function extractCompanyFromMatrixHeader(
+  matrix: unknown[][],
+  headerIndex: number,
+  sheetName?: string,
+): string {
+  const usable = matrix.filter((row) => Array.isArray(row) && row.some((cell) => textValue(cell)))
+  const preHeaderRows = usable.slice(0, Math.min(headerIndex, 18))
+
+  for (const row of preHeaderRows) {
+    for (let col = 0; col < row.length; col += 1) {
+      const cellText = textValue(row[col])
+      if (!cellText) continue
+      const match = cellText.match(COMPANY_LABEL_RE)
+      if (!match) continue
+      const inlineValue = cleanDetectedCompanyName(match[2] || '')
+      if (inlineValue) return inlineValue
+      for (let nextCol = col + 1; nextCol < row.length; nextCol += 1) {
+        const nextValue = cleanDetectedCompanyName(textValue(row[nextCol]))
+        if (nextValue) return nextValue
+      }
+    }
+  }
+
+  if (sheetName && !isGenericImportName(sheetName) && !isVendorName(sheetName)) {
+    return sheetName.trim()
+  }
+  return ''
+}
+
+/**
+ * Converts a raw spreadsheet/CSV matrix into records.
+ * Supports multi-row headers (e.g. `Unite Rate in SR` + `(Pass or Fail)`),
+ * headerless spreadsheets (heuristic detection), and preserves rows missing prices.
+ */
+export function rowsFromMatrix(matrix: unknown[][], detectedCompany = ''): UnknownRecord[] {
+  const usable = matrix.filter((row) => Array.isArray(row) && row.some((cell) => textValue(cell)))
+  if (usable.length === 0) return []
+
+  const headerIndex = findHeaderIndex(usable)
+  const headerScore = Object.values(ITEM_ALIASES).reduce(
+    (total, aliases) => total + (usable[headerIndex].some((cell) => matchesAlias(cell, aliases)) ? 1 : 0),
+    0,
+  )
+
+  const preMeta = extractMetaFromPreHeader(matrix, headerIndex)
+
+  // Handle headerless spreadsheets by heuristic inference
+  if (headerScore < 2) {
+    const rows: UnknownRecord[] = []
+    for (const cells of usable) {
+      if (isFooterRow(cells)) continue
+      const texts = cells.map((c) => textValue(c))
+      const textCandidate = texts.find((t) => t && Number.isNaN(Number(t.replace(/,/g, ''))) && !isNonEquipmentLine(t))
+      if (!textCandidate) continue
+      const nums = cells
+        .map((c) => parseNumeric(c))
+        .filter((n) => Number.isFinite(n))
+      const row: UnknownRecord = {
+        description: textCandidate,
+        quantity: nums.length >= 2 ? nums[0] : 1,
+        rate: nums.length >= 2 ? nums[1] : (nums[0] ?? 0),
+        __hasFileRate: nums.length >= 1,
+      }
+      if (nums.length >= 3) row.amount = nums[2]
+      if (detectedCompany) row.__detectedCompany = detectedCompany
+      if (Object.keys(preMeta).length > 0) row.__meta = preMeta
+      rows.push(row)
+    }
+    return rows
+  }
+
+  let dataStart = headerIndex + 1
+  let headerCells = [...usable[headerIndex]]
+  if (usable[dataStart] && isHeaderContinuationRow(usable[dataStart])) {
+    const nextRow = usable[dataStart]
+    const maxLen = Math.max(headerCells.length, nextRow.length)
+    headerCells = Array.from({ length: maxLen }, (_, idx) => {
+      const top = textValue(headerCells[idx])
+      const bottom = textValue(nextRow[idx])
+      return [top, bottom].filter(Boolean).join(' ')
+    })
+    dataStart += 1
+  }
+
   const headerKeys = headerCells.map((cell, index) => {
-    const key = normalizeKey(textValue(cell))
-    return key || `column${index + 1}`
+    const raw = textValue(cell)
+    const key = normalizeKey(raw)
+    if (!key) return `column${index + 1}`
+    if (matchesAlias(raw, ITEM_ALIASES.rate)) return 'rate'
+    if (matchesAlias(raw, ITEM_ALIASES.amount)) return 'amount'
+    if (matchesAlias(raw, ITEM_ALIASES.description)) return 'description'
+    if (matchesAlias(raw, ITEM_ALIASES.quantity)) return 'quantity'
+    if (matchesAlias(raw, ITEM_ALIASES.size)) return 'sizeInch'
+    if (matchesAlias(raw, ITEM_ALIASES.class)) return 'classRating'
+    if (matchesAlias(raw, ITEM_ALIASES.remarks)) return 'remarks'
+    if (matchesAlias(raw, ITEM_ALIASES.unit)) return 'unit'
+    if (matchesAlias(raw, ITEM_ALIASES.sNo)) return 'sNo'
+    return key
   })
 
   const rows: UnknownRecord[] = []
-  for (let index = headerIndex + 1; index < usable.length; index += 1) {
+  for (let index = dataStart; index < usable.length; index += 1) {
     const cells = usable[index]
     if (isFooterRow(cells)) continue
     const row: UnknownRecord = {}
     cells.forEach((cell, columnIndex) => {
       const key = headerKeys[columnIndex] || `column${columnIndex + 1}`
-      row[key] = cell
+      if (row[key] === undefined || textValue(row[key]) === '') {
+        row[key] = cell
+      }
     })
-    const hasContent = Object.values(row).some((value) => textValue(value) !== '')
-    if (hasContent) rows.push(row)
+    const combinedText = Object.values(row).map((v) => textValue(v)).join(' ').trim()
+    if (!combinedText || isNonEquipmentLine(combinedText)) continue
+    if (detectedCompany) row.__detectedCompany = detectedCompany
+    if (Object.keys(preMeta).length > 0) row.__meta = preMeta
+    rows.push(row)
   }
   return rows
 }
@@ -219,32 +488,44 @@ export function parseCsvRows(content: string): UnknownRecord[] {
     .split(/\r?\n/)
     .filter((line) => line.trim().length > 0)
     .map((line) => splitCsvLine(line))
-  return rowsFromMatrix(matrix)
+  const usable = matrix.filter((row) => Array.isArray(row) && row.some((cell) => textValue(cell)))
+  const headerIndex = usable.length > 0 ? findHeaderIndex(usable) : 0
+  const detectedCompany = extractCompanyFromMatrixHeader(matrix, headerIndex)
+  return rowsFromMatrix(matrix, detectedCompany)
 }
 
 function extractRowsFromJson(data: unknown): UnknownRecord[] {
   if (Array.isArray(data)) return data.filter(isRecord)
   if (!isRecord(data)) return []
 
-  const candidates = ['quotations', 'quotes', 'items', 'rows', 'records', 'data', 'lineItems']
+  const topLevelCompany = cleanDetectedCompanyName(
+    textValue(pickField(data, ['company', 'companyName', 'client', 'clientName'])),
+  )
+
+  const tagCompany = (list: UnknownRecord[]) =>
+    topLevelCompany
+      ? list.map((item) => (item.company || item.client ? item : { ...item, __detectedCompany: topLevelCompany }))
+      : list
+
+  const candidates = ['quotations', 'quotes', 'items', 'priceBook', 'pricebook', 'rows', 'records', 'data', 'lineItems']
   for (const key of candidates) {
     const candidate = data[key]
-    if (Array.isArray(candidate)) return candidate.filter(isRecord)
+    if (Array.isArray(candidate)) return tagCompany(candidate.filter(isRecord))
   }
 
   const state = data.state
   if (isRecord(state)) {
     for (const key of candidates) {
       const candidate = state[key]
-      if (Array.isArray(candidate)) return candidate.filter(isRecord)
+      if (Array.isArray(candidate)) return tagCompany(candidate.filter(isRecord))
     }
   }
 
   if ('quoteNumber' in data || 'client' in data || 'items' in data) return [data]
 
   const values = Object.values(data).filter(isRecord)
-  if (values.length > 0 && values.some((value) => 'quoteNumber' in value || 'client' in value)) {
-    return values
+  if (values.length > 0 && values.some((value) => 'quoteNumber' in value || 'client' in value || 'description' in value)) {
+    return tagCompany(values)
   }
   return []
 }
@@ -265,26 +546,50 @@ async function rowsFromWorkbook(
       blankrows: false,
       raw: true,
     })
-    rows.push(...rowsFromMatrix(matrix))
+    const usable = matrix.filter((row) => Array.isArray(row) && row.some((cell) => textValue(cell)))
+    const headerIndex = usable.length > 0 ? findHeaderIndex(usable) : 0
+    const detectedCompany = extractCompanyFromMatrixHeader(matrix, headerIndex, sheetName)
+    rows.push(...rowsFromMatrix(matrix, detectedCompany))
   }
   return rows
+}
+
+async function workbookToCsvText(bytes: Uint8Array): Promise<string> {
+  const XLSX = await import('xlsx')
+  const workbook = XLSX.read(bytes, { type: 'array' })
+  const parts: string[] = []
+  for (const sheetName of workbook.SheetNames) {
+    const sheet = workbook.Sheets[sheetName]
+    if (!sheet) continue
+    const csv = XLSX.utils.sheet_to_csv(sheet, { blankrows: false })
+    if (csv.trim()) {
+      parts.push(`=== Sheet: ${sheetName} ===\n${csv}`)
+    }
+  }
+  return parts.join('\n\n')
 }
 
 interface PdfWord {
   text: string
   x: number
   y: number
+  width: number
+  pageNumber: number
 }
 
 interface PdfLine {
+  pageNumber: number
+  y: number
   text: string
   cells: string[]
+  words: PdfWord[]
 }
 
 interface ExtractedPdf {
   fields: UnknownRecord
   items: UnknownRecord[]
   lines: PdfLine[]
+  fullText: string
 }
 
 function splitLineCells(words: PdfWord[]): string[] {
@@ -293,15 +598,32 @@ function splitLineCells(words: PdfWord[]): string[] {
   let previousEnd: number | null = null
   for (const word of [...words].sort((a, b) => a.x - b.x)) {
     const gap = previousEnd === null ? 0 : word.x - previousEnd
-    if (previousEnd !== null && gap > 12 && current.trim()) {
+    if (previousEnd !== null && gap > 10 && current.trim()) {
       cells.push(current.trim())
       current = ''
     }
     current += `${current ? ' ' : ''}${word.text}`
-    previousEnd = word.x + Math.max(6, word.text.length * 2.6)
+    previousEnd = word.x + Math.max(word.width || 0, Math.max(5, word.text.length * 2.8))
   }
   if (current.trim()) cells.push(current.trim())
   return cells
+}
+
+function groupWordsIntoColumns(words: PdfWord[]): Array<{ text: string; minX: number; maxX: number; centerX: number }> {
+  const sorted = [...words].sort((a, b) => a.x - b.x)
+  const columns: Array<{ text: string; minX: number; maxX: number; centerX: number }> = []
+  for (const w of sorted) {
+    const wEnd = w.x + Math.max(w.width || 0, w.text.length * 2.8)
+    const last = columns[columns.length - 1]
+    if (last && w.x - last.maxX <= 11) {
+      last.text = `${last.text} ${w.text}`.trim()
+      last.maxX = Math.max(last.maxX, wEnd)
+      last.centerX = (last.minX + last.maxX) / 2
+    } else {
+      columns.push({ text: w.text, minX: w.x, maxX: wEnd, centerX: (w.x + wEnd) / 2 })
+    }
+  }
+  return columns
 }
 
 async function extractPdfContent(bytes: Uint8Array): Promise<ExtractedPdf> {
@@ -312,46 +634,83 @@ async function extractPdfContent(bytes: Uint8Array): Promise<ExtractedPdf> {
   pdfjs.GlobalWorkerOptions.workerSrc = worker.default
 
   const pdf = await pdfjs.getDocument({ data: bytes }).promise
-  const words: PdfWord[] = []
+  const allWords: PdfWord[] = []
+  const lines: PdfLine[] = []
+
   for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
     const page = await pdf.getPage(pageNumber)
     const content = await page.getTextContent()
-    for (const entry of content.items as Array<{ str?: string; transform?: number[] }>) {
+    const pageWords: PdfWord[] = []
+    for (const entry of content.items as Array<{ str?: string; transform?: number[]; width?: number }>) {
       const text = String(entry.str ?? '').trim()
       if (!text) continue
-      words.push({
+      const word: PdfWord = {
         text,
         x: entry.transform?.[4] ?? 0,
         y: entry.transform?.[5] ?? 0,
-      })
+        width: Number(entry.width) || text.length * 3.2,
+        pageNumber,
+      }
+      allWords.push(word)
+      pageWords.push(word)
     }
+
+    const groups = new Map<number, PdfWord[]>()
+    for (const word of pageWords) {
+      const key = Math.round(word.y / 2.5) * 2.5
+      const group = groups.get(key) || []
+      group.push(word)
+      groups.set(key, group)
+    }
+
+    const pageLines = [...groups.entries()]
+      .sort((a, b) => b[0] - a[0])
+      .map(([yKey, group]) => {
+        const sorted = [...group].sort((a, b) => a.x - b.x)
+        return {
+          pageNumber,
+          y: yKey,
+          text: sorted.map((word) => word.text).join(' ').trim(),
+          cells: splitLineCells(sorted),
+          words: sorted,
+        }
+      })
+      .filter((line) => line.text)
+
+    lines.push(...pageLines)
   }
 
-  const alphaCount = words.reduce(
+  const alphaCount = allWords.reduce(
     (total, word) => total + (word.text.match(/[A-Za-z]/g)?.length || 0),
     0,
   )
-  if (words.length === 0 || alphaCount < 12) throw new Error(SCANNED_PDF_MESSAGE)
+  if (allWords.length === 0 || alphaCount < 12) throw new Error(SCANNED_PDF_MESSAGE)
 
-  const groups = new Map<number, PdfWord[]>()
-  for (const word of words) {
-    const key = Math.round(word.y / 2) * 2
-    const group = groups.get(key) || []
-    group.push(word)
-    groups.set(key, group)
-  }
-  const lines: PdfLine[] = [...groups.entries()]
-    .sort((a, b) => b[0] - a[0])
-    .map(([, group]) => {
-      const sorted = [...group].sort((a, b) => a.x - b.x)
-      return { text: sorted.map((word) => word.text).join(' ').trim(), cells: splitLineCells(sorted) }
-    })
-    .filter((line) => line.text)
-
-  return { fields: {}, items: [], lines }
+  const fullText = lines.map((l) => l.text).join('\n')
+  return { fields: {}, items: [], lines, fullText }
 }
 
-/** Extracts structured quotation/equipment rows from any text-based PDF layout. */
+const PDF_STOP_SECTION_RE =
+  /^\s*(uic\s+scope\s+of\s+work|provisions\s+by\b|terms\s*(and|&)?\s*conditions?\s*:|important\s+note\s*:|confidentiality\s*:|with\s+thanks\s*(and|&)?\s*best\s+regards)/i
+
+function detectCanonicalPdfHeaderKey(label: string): string {
+  if (matchesAlias(label, ITEM_ALIASES.rate)) return 'rate'
+  if (matchesAlias(label, ITEM_ALIASES.amount)) return 'amount'
+  if (matchesAlias(label, ITEM_ALIASES.description)) return 'description'
+  if (matchesAlias(label, ITEM_ALIASES.quantity)) return 'quantity'
+  if (matchesAlias(label, ITEM_ALIASES.size)) return 'sizeInch'
+  if (matchesAlias(label, ITEM_ALIASES.class)) return 'classRating'
+  if (matchesAlias(label, ITEM_ALIASES.remarks)) return 'remarks'
+  if (matchesAlias(label, ITEM_ALIASES.unit)) return 'unit'
+  if (matchesAlias(label, ITEM_ALIASES.sNo)) return 'sNo'
+  return normalizeKey(label)
+}
+
+/**
+ * Extracts structured quotation/equipment rows from any text-based PDF layout
+ * using X-coordinate header column bucketing so optional blank cells (SIZE, Class,
+ * Remarks) never shift subsequent Unit Rate / Amount columns left!
+ */
 export async function extractPdfRows(bytes: Uint8Array): Promise<UnknownRecord[]> {
   const { lines } = await extractPdfContent(bytes)
   if (lines.length === 0) throw new Error(SCANNED_PDF_MESSAGE)
@@ -359,8 +718,9 @@ export async function extractPdfRows(bytes: Uint8Array): Promise<UnknownRecord[]
   let headerIndex = -1
   let bestScore = 0
   lines.forEach((line, index) => {
+    const cols = groupWordsIntoColumns(line.words)
     const score = Object.values(ITEM_ALIASES).reduce(
-      (total, aliases) => total + (line.cells.some((cell) => matchesAlias(cell, aliases)) ? 1 : 0),
+      (total, aliases) => total + (cols.some((col) => matchesAlias(col.text, aliases)) ? 1 : 0),
       0,
     )
     if (score > bestScore) {
@@ -369,22 +729,142 @@ export async function extractPdfRows(bytes: Uint8Array): Promise<UnknownRecord[]
     }
   })
 
+  // Extract metadata (Attn To, Ref, Date, Location, Project, Company) from lines above the table
+  let pdfDetectedCompany = ''
+  const pdfMeta: ParsedEquipmentPayload['quoteMeta'] = {}
+  const scanTop = headerIndex > 0 ? lines.slice(0, headerIndex) : lines.slice(0, 25)
+  for (let i = 0; i < scanTop.length; i += 1) {
+    const text = scanTop[i].text
+    if (isVendorName(text)) continue
+    const attn = text.match(/\bAttn\.?\s*To\s*[:\-]\s*(.+?)(?:\s{2,}|\s+(?:Ref\.?|Quote|Date|Location)\b|$)/i)
+    if (attn?.[1] && !pdfMeta.attnTo) pdfMeta.attnTo = attn[1].trim()
+    const refMatch = text.match(/\bRef\.?\s*[:\-]\s*([A-Za-z0-9\-/]+)/i)
+    if (refMatch?.[1] && !pdfMeta.ref) pdfMeta.ref = refMatch[1].trim()
+    const locMatch = text.match(/\bLocation\s*[:\-]\s*(.+?)(?:\s{2,}|\s+(?:Ref\.?|Date|Currency)\b|$)/i)
+    if (locMatch?.[1] && !pdfMeta.location) pdfMeta.location = locMatch[1].trim()
+    const projMatch = text.match(/\bProject\s*[:\-]\s*(.+)$/i)
+    if (projMatch?.[1] && !pdfMeta.project) pdfMeta.project = projMatch[1].trim()
+
+    const companyMatch = text.match(COMPANY_LABEL_RE)
+    if (companyMatch?.[2] && !pdfDetectedCompany && !/^attn/i.test(companyMatch[1])) {
+      const candidate = cleanDetectedCompanyName(
+        companyMatch[2].split(/\s{2,}|\s+(?:Ref|Quote|Date|PO)\b/i)[0] || '',
+      )
+      if (candidate) pdfDetectedCompany = candidate
+    }
+  }
+
   const rows: UnknownRecord[] = []
+
   if (bestScore >= 2 && headerIndex >= 0) {
-    const headerKeys = lines[headerIndex].cells.map((cell, index) => {
-      const key = normalizeKey(cell)
-      return key || `column${index + 1}`
-    })
-    for (const line of lines.slice(headerIndex + 1)) {
-      if (isFooterRow(line.cells) || isNonEquipmentLine(line.text)) continue
-      const row: UnknownRecord = {}
-      line.cells.forEach((cell, index) => {
-        row[headerKeys[index] || `column${index + 1}`] = cell
+    const headerLine = lines[headerIndex]
+    const baseColumns = groupWordsIntoColumns(headerLine.words)
+
+    // Check if the line directly below the header (same page, <= 18pt below) has continuation labels like "(Pass or Fail)"
+    let dataStartIndex = headerIndex + 1
+    const subLine = lines[headerIndex + 1]
+    if (
+      subLine &&
+      subLine.pageNumber === headerLine.pageNumber &&
+      Math.abs(headerLine.y - subLine.y) <= 18 &&
+      isHeaderContinuationRow(subLine.cells)
+    ) {
+      const subCols = groupWordsIntoColumns(subLine.words)
+      for (const sc of subCols) {
+        const nearest = baseColumns.reduce((best, cur) =>
+          Math.abs(cur.centerX - sc.centerX) < Math.abs(best.centerX - sc.centerX) ? cur : best,
+        )
+        if (nearest && Math.abs(nearest.centerX - sc.centerX) < 60) {
+          nearest.text = `${nearest.text} ${sc.text}`.trim()
+        }
+      }
+      dataStartIndex += 1
+    }
+
+    // Build non-overlapping X-intervals for each header column
+    const columnDefs = baseColumns
+      .sort((a, b) => a.minX - b.minX)
+      .map((col, idx, arr) => {
+        const prev = arr[idx - 1]
+        const next = arr[idx + 1]
+        const leftBound = prev ? (prev.maxX + col.minX) / 2 : -Infinity
+        const rightBound = next ? (col.maxX + next.minX) / 2 : Infinity
+        return {
+          key: detectCanonicalPdfHeaderKey(col.text) || `column${idx + 1}`,
+          leftBound,
+          rightBound,
+          centerX: col.centerX,
+        }
       })
+
+    let inStoppedSection = false
+    for (let i = dataStartIndex; i < lines.length; i += 1) {
+      const line = lines[i]
+
+      // If another page repeats the exact table header, resume and skip the header line
+      const lineCols = groupWordsIntoColumns(line.words)
+      const headerRepeatScore = Object.values(ITEM_ALIASES).reduce(
+        (total, aliases) => total + (lineCols.some((col) => matchesAlias(col.text, aliases)) ? 1 : 0),
+        0,
+      )
+      if (headerRepeatScore >= 3) {
+        inStoppedSection = false
+        continue
+      }
+
+      if (PDF_STOP_SECTION_RE.test(line.text)) {
+        inStoppedSection = true
+        continue
+      }
+      if (inStoppedSection) continue
+      if (isFooterRow(line.cells) || isNonEquipmentLine(line.text)) continue
+
+      // Bucket each word into its exact X column
+      const rowValues: Record<string, string> = {}
+      for (const word of line.words) {
+        const wCenter = word.x + (word.width || 0) / 2
+        let colDef = columnDefs.find((c) => wCenter >= c.leftBound && wCenter < c.rightBound)
+        if (!colDef) {
+          colDef = columnDefs.reduce((best, cur) =>
+            Math.abs(cur.centerX - wCenter) < Math.abs(best.centerX - wCenter) ? cur : best,
+          )
+        }
+        if (colDef) {
+          rowValues[colDef.key] = rowValues[colDef.key]
+            ? `${rowValues[colDef.key]} ${word.text}`
+            : word.text
+        }
+      }
+
+      const hasDesc = Boolean(rowValues.description?.trim())
+      const hasSNo = Boolean(rowValues.sNo?.trim())
+      const hasQty = Boolean(rowValues.quantity?.trim())
+      const hasRate = Boolean(rowValues.rate?.trim())
+      const hasAmount = Boolean(rowValues.amount?.trim())
+      const hasRemarks = Boolean(rowValues.remarks?.trim())
+
+      // Continuation description / remarks line: attach to previous row instead of creating a phantom row
+      if (rows.length > 0 && !hasSNo && !hasQty && !hasRate && !hasAmount && (hasDesc || hasRemarks)) {
+        const prev = rows[rows.length - 1]
+        if (hasDesc) {
+          prev.description = `${String(prev.description || '').trim()} ${rowValues.description.trim()}`.trim()
+        }
+        if (hasRemarks) {
+          prev.remarks = `${String(prev.remarks || '').trim()} ${rowValues.remarks.trim()}`.trim()
+        }
+        continue
+      }
+
+      if (!hasDesc && !hasRate && !hasAmount && !hasQty) continue
+
+      const row: UnknownRecord = { ...rowValues }
+      if (pdfDetectedCompany) row.__detectedCompany = pdfDetectedCompany
+      if (Object.keys(pdfMeta).length > 0) row.__meta = pdfMeta
       rows.push(row)
     }
   }
 
+  // Fallback for unstructured / borderless text PDFs
   if (rows.length === 0) {
     const draft: UnknownRecord = {}
     const fieldAliases: Array<[string, string[]]> = [
@@ -404,16 +884,15 @@ export async function extractPdfRows(bytes: Uint8Array): Promise<UnknownRecord[]
       const field = fieldAliases.find(([, aliases]) =>
         aliases.some((alias) => normalizeKey(alias) === key),
       )
-      if (field && value) draft[field[0]] = value
+      if (field && value && !isVendorName(value)) draft[field[0]] = value
     }
 
     for (const line of lines) {
-      if (isFooterRow(line.cells)) continue
+      if (isFooterRow(line.cells) || isNonEquipmentLine(line.text)) continue
       const numbers = line.text.match(/-?\d+(?:[.,]\d+)*/g) || []
       if (numbers.length < 1) continue
-      const numericCount = numbers.reduce((total, token) => total + token.length, 0)
       const words = line.text.replace(/[^\w\s]/g, ' ').trim().split(/\s+/).filter(Boolean).length
-      if (words < 2 && numericCount < 4) continue
+      if (words < 2) continue
 
       const serialMatch = line.text.match(/(?:S\/N|Serial\s*No\.?|Serial)[\s:#-]*([A-Za-z0-9-]+)/i)
       const sizeMatch = line.text.match(/(\d+(?:\.\d+)?)\s*(?:"|inch|inches)\b/i)
@@ -431,14 +910,20 @@ export async function extractPdfRows(bytes: Uint8Array): Promise<UnknownRecord[]
         description,
         quantity: Number.isFinite(qty) ? qty : 1,
         rate: Number.isFinite(rate) ? rate : 0,
+        __hasFileRate: Number.isFinite(rate),
         amount: Number.isFinite(amount) ? amount : undefined,
         sizeInch: sizeMatch ? sizeMatch[1] : '',
         classRating: classMatch ? classMatch[1] : '',
         serialNo: serialMatch ? serialMatch[1] : '',
+        ...(pdfDetectedCompany ? { __detectedCompany: pdfDetectedCompany } : {}),
+        ...(Object.keys(pdfMeta).length > 0 ? { __meta: pdfMeta } : {}),
       })
     }
 
-    if (rows.length > 0) draft.items = rows
+    if (rows.length > 0) {
+      draft.items = rows
+      if (pdfDetectedCompany && !draft.client) draft.client = pdfDetectedCompany
+    }
     if (Object.keys(draft).length === 0) throw new Error(SCANNED_PDF_MESSAGE)
     return [draft]
   }
@@ -458,42 +943,39 @@ async function readBytes(source: ImportSource): Promise<Uint8Array> {
   return bytes
 }
 
+async function readTextSource(source: ImportSource): Promise<string> {
+  if (source.kind === 'file') return await source.file.text()
+  const api = window.electronAPI
+  if (!api?.readFile) throw new Error('File reading is not available in this runtime')
+  const result = await api.readFile(source.path)
+  if (result === null) throw new Error('Could not read the selected file')
+  return result
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
 /** Reads one import source into loose row objects. */
 export async function readQuotationImportRows(source: ImportSource): Promise<UnknownRecord[]> {
   const extension = extensionOf(source.name)
 
   if (extension === 'json') {
-    let content: string
-    if (source.kind === 'file') {
-      content = await source.file.text()
-    } else {
-      const api = window.electronAPI
-      if (!api?.readFile) throw new Error('File reading is not available in this runtime')
-      const result = await api.readFile(source.path)
-      if (result === null) throw new Error('Could not read the selected file')
-      content = result
-    }
+    const content = await readTextSource(source)
     return extractRowsFromJson(JSON.parse(content.replace(/^\uFEFF/, '')))
   }
 
   if (extension === 'csv' || extension === 'txt') {
-    let content: string
-    if (source.kind === 'file') {
-      content = await source.file.text()
-    } else {
-      const api = window.electronAPI
-      if (!api?.readFile) throw new Error('File reading is not available in this runtime')
-      const result = await api.readFile(source.path)
-      if (result === null) throw new Error('Could not read the selected file')
-      content = result
-    }
+    const content = await readTextSource(source)
     return parseCsvRows(content)
   }
 
   if (extension === 'xlsx' || extension === 'xls') {
-    if (source.kind === 'file') {
-      return rowsFromWorkbook(new Uint8Array(await source.file.arrayBuffer()), 'array')
-    }
     return rowsFromWorkbook(await readBytes(source), 'array')
   }
 
@@ -508,23 +990,29 @@ export interface ImportGroup {
   clientName: string
 }
 
-/** Infers a distinct client/company name for one imported file. */
+/**
+ * Infers the Company Name for an imported file, prioritizing the cleaned filename
+ * when non-generic, and falling back to explicit non-vendor header fields.
+ */
 export function inferClientName(source: ImportSource, rows: UnknownRecord[]): string {
+  const fromFileName = clientNameFromFileName(source.name)
+  if (fromFileName && !isGenericImportName(fromFileName) && !isVendorName(fromFileName)) {
+    return fromFileName
+  }
   for (const row of rows) {
     for (const alias of ITEM_ALIASES.client) {
       const value = textValue(pickField(row, [alias]))
-      if (value && !/^(unknown client|unknown|n\/a|-)$/i.test(value)) return value
+      if (value && !/^(unknown client|unknown|n\/a|-)$/i.test(value) && !isVendorName(value)) {
+        return value
+      }
     }
-    const description = textValue(pickField(row, ITEM_ALIASES.description))
-    const embedded = description.match(/(?:Attn\s*To|Client|Customer|Company)\s*:\s*([A-Za-z][A-Za-z0-9 .&'\-]{2,80})/i)
-    if (embedded && !isNonEquipmentLine(embedded[1])) return embedded[1].trim()
+    const detected = textValue(row.__detectedCompany)
+    if (detected && !isVendorName(detected)) return detected
   }
-  const fromFileName = clientNameFromFileName(source.name)
-  if (fromFileName) return fromFileName
-  return 'Imported Client'
+  return fromFileName || ''
 }
 
-/** Reads several files in one pass, keeping each file's rows grouped with its own client. */
+/** Reads several files in one pass, keeping each file's rows grouped with its own client/company. */
 export async function readImportSources(
   sources: ImportSource[],
 ): Promise<{ rows: UnknownRecord[]; groups: ImportGroup[]; errors: string[]; files: string[] }> {
@@ -549,13 +1037,15 @@ export function importedHeaderPreview(rows: UnknownRecord[]): string[] {
   const headers = new Set<string>()
   for (const row of rows.slice(0, 5)) {
     for (const key of Object.keys(row)) {
-      if (key && key !== 'items' && !key.startsWith('column')) headers.add(key)
+      if (key && key !== 'items' && !key.startsWith('column') && !key.startsWith('__')) {
+        headers.add(key)
+      }
     }
   }
   return [...headers]
 }
 
-/** Maps any flexible row into an editable quotation line item. */
+/** Maps any flexible row into an editable quotation line item (preserving missing rates cleanly). */
 export function mapFlexibleItem(row: UnknownRecord, index = 0): QuotationItem | null {
   if (!isRecord(row)) return null
   const rawDescription = textValue(pickField(row, ITEM_ALIASES.description))
@@ -563,17 +1053,22 @@ export function mapFlexibleItem(row: UnknownRecord, index = 0): QuotationItem | 
   const serialNo = textValue(pickField(row, ITEM_ALIASES.serial)) || (serialFromText ? serialFromText[1] : '')
   let description = rawDescription
   if (serialNo && !description.toLowerCase().includes('s/n')) {
-    description = `${description} ${serialNo ? `S/N: ${serialNo}` : ''}`.trim()
+    description = `${description} S/N: ${serialNo}`.trim()
   }
   if (!description || isNonEquipmentLine(description)) return null
 
   const quantity = parseNumeric(pickField(row, ITEM_ALIASES.quantity))
   const rate = parseNumeric(pickField(row, ITEM_ALIASES.rate))
   const amount = parseNumeric(pickField(row, ITEM_ALIASES.amount))
-  const sNo = parseNumeric(pickField(row, ['sno', 'itemno', 'itemnumber']))
+  const sNo = parseNumeric(pickField(row, ITEM_ALIASES.sNo))
   const taxRate = parseNumeric(pickField(row, ITEM_ALIASES.taxRate))
-  const safeQuantity = Number.isFinite(quantity) && quantity !== 0 ? quantity : 1
-  const safeRate = Number.isFinite(rate) ? rate : (Number.isFinite(amount) ? amount / safeQuantity : 0)
+  const safeQuantity = Number.isFinite(quantity) && quantity > 0 ? quantity : 1
+  const hasExplicitRate = Number.isFinite(rate)
+  const safeRate = hasExplicitRate
+    ? Math.max(0, rate)
+    : Number.isFinite(amount) && amount > 0
+      ? Math.max(0, amount / safeQuantity)
+      : 0
 
   return {
     id: textValue(pickField(row, ['id', 'itemid']), generateId()) || generateId(),
@@ -581,7 +1076,7 @@ export function mapFlexibleItem(row: UnknownRecord, index = 0): QuotationItem | 
     quantity: safeQuantity,
     unit: textValue(pickField(row, ITEM_ALIASES.unit), 'PCS') || 'PCS',
     rate: safeRate,
-    amount: Number.isFinite(amount) ? amount : safeQuantity * safeRate,
+    amount: Number.isFinite(amount) ? Math.max(0, amount) : safeQuantity * safeRate,
     taxRate: Number.isFinite(taxRate) ? taxRate : 15,
     taxAmount: Number.isFinite(taxRate) ? (safeQuantity * safeRate * taxRate) / 100 : undefined,
     sizeInch: textValue(pickField(row, ITEM_ALIASES.size)),
@@ -589,45 +1084,379 @@ export function mapFlexibleItem(row: UnknownRecord, index = 0): QuotationItem | 
     remarks: textValue(pickField(row, ITEM_ALIASES.remarks)),
     serialNo: serialNo || undefined,
     sNo: Number.isFinite(sNo) ? sNo : index + 1,
+    rateSource: hasExplicitRate || (Number.isFinite(amount) && amount > 0) ? 'file' : 'manual',
   }
+}
+
+export interface PriceBookParsedSource {
+  source: ImportSource
+  rows: UnknownRecord[]
+  detectedCompany: string
+}
+
+/** Infers a company name for Price Book imports using filename first (unless generic), then row columns/headers. */
+export function inferPriceBookCompany(source: ImportSource, rows: UnknownRecord[]): string {
+  const fromFile = clientNameFromFileName(source.name)
+  if (fromFile && !isGenericImportName(fromFile) && !isVendorName(fromFile)) {
+    return fromFile
+  }
+  for (const row of rows) {
+    const explicit = cleanDetectedCompanyName(
+      textValue(pickField(row, [...ITEM_ALIASES.client, '__detectedCompany'])),
+    )
+    if (explicit) return explicit
+  }
+  return ''
+}
+
+/** Reads one Excel/CSV/PDF/JSON source for Price Book import and flattens nested items while preserving company tags. */
+export async function readPriceBookSource(source: ImportSource): Promise<PriceBookParsedSource> {
+  const rawRows = await readQuotationImportRows(source)
+  const flattened: UnknownRecord[] = []
+
+  for (const row of rawRows) {
+    const parentCompany = cleanDetectedCompanyName(
+      textValue(pickField(row, [...ITEM_ALIASES.client, '__detectedCompany'])),
+    )
+    const nested = Array.isArray(row.items) ? row.items : null
+    if (nested && nested.length > 0) {
+      for (const entry of nested) {
+        if (!isRecord(entry)) continue
+        flattened.push(
+          parentCompany && !entry.company && !entry.client && !entry.__detectedCompany
+            ? { ...entry, __detectedCompany: parentCompany }
+            : entry,
+        )
+      }
+    } else {
+      flattened.push(row)
+    }
+  }
+
+  const detectedCompany = inferPriceBookCompany(source, flattened)
+  const taggedRows = detectedCompany
+    ? flattened.map((row) =>
+        row.company || row.client || row.__detectedCompany
+          ? row
+          : { ...row, __detectedCompany: detectedCompany },
+      )
+    : flattened
+
+  return { source, rows: taggedRows, detectedCompany }
 }
 
 /** Maps flexible equipment columns onto canonical price book fields. */
 export function mapFlexiblePriceBookRow(row: UnknownRecord): UnknownRecord {
   const item = mapFlexibleItem(row)
   if (!item) return {}
-  const extras = [item.sizeInch ? `Size ${item.sizeInch}` : '', item.classRating ? `Class ${item.classRating}` : '', item.serialNo ? `S/N ${item.serialNo}` : '']
+  const extras = [
+    item.sizeInch ? `Size ${item.sizeInch}` : '',
+    item.classRating ? `Class ${item.classRating}` : '',
+    item.serialNo ? `S/N ${item.serialNo}` : '',
+  ]
     .filter(Boolean)
     .join(' | ')
+  const detectedCompany = cleanDetectedCompanyName(
+    textValue(pickField(row, [...ITEM_ALIASES.client, '__detectedCompany'])),
+  )
+  const companyId = textValue(pickField(row, ['companyid']))
+  const rawRate = parseNumeric(pickField(row, ITEM_ALIASES.rate))
+  const rawAmount = parseNumeric(pickField(row, ITEM_ALIASES.amount))
+  const hasParsedRate = Number.isFinite(rawRate) || (Number.isFinite(rawAmount) && rawAmount > 0)
   return {
     description: item.description.replace(/\s+S\/N:.*$/i, '').trim() || item.description,
     category: textValue(pickField(row, ITEM_ALIASES.category), 'Other') || 'Other',
     unit: item.unit,
-    rate: item.rate,
+    rate: hasParsedRate ? item.rate : '',
     taxRate: item.taxRate ?? 15,
     serviceRef: extras || textValue(pickField(row, ['serviceref', 'hsncode', 'code'])),
+    ...(detectedCompany ? { company: detectedCompany } : {}),
+    ...(companyId ? { companyId } : {}),
+  }
+}
+
+/**
+ * Deterministic preview parser that converts a file into preview rows + flagged rows
+ * without discarding rows that simply lack prices.
+ */
+export async function parseEquipmentFile(
+  source: ImportSource,
+  _mode: 'quotation' | 'pricebook' = 'quotation',
+): Promise<ParsedEquipmentPayload> {
+  const warnings: string[] = []
+  let rawRows: UnknownRecord[] = []
+  try {
+    rawRows = await readQuotationImportRows(source)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Could not parse file'
+    if (message === SCANNED_PDF_MESSAGE) {
+      return {
+        items: [],
+        flagged: [],
+        detectedCompanyName: clientNameFromFileName(source.name),
+        quoteMeta: {},
+        warnings: [message],
+        isScannedPdf: true,
+      }
+    }
+    throw err
+  }
+
+  const flattened: UnknownRecord[] = []
+  let quoteMeta: ParsedEquipmentPayload['quoteMeta'] = {}
+
+  for (const row of rawRows) {
+    if (isRecord(row.__meta)) {
+      quoteMeta = {
+        ...quoteMeta,
+        ...(row.__meta as ParsedEquipmentPayload['quoteMeta']),
+      }
+    }
+    if (!quoteMeta.attnTo && textValue(row.attnTo)) quoteMeta.attnTo = textValue(row.attnTo)
+    if (!quoteMeta.ref && textValue(row.ref)) quoteMeta.ref = textValue(row.ref)
+    if (!quoteMeta.location && textValue(row.location)) quoteMeta.location = textValue(row.location)
+    if (!quoteMeta.project && textValue(row.project)) quoteMeta.project = textValue(row.project)
+
+    const nested = Array.isArray(row.items) ? row.items : null
+    if (nested && nested.length > 0) {
+      for (const entry of nested) {
+        if (isRecord(entry)) flattened.push(entry)
+      }
+    } else {
+      flattened.push(row)
+    }
+  }
+
+  const detectedCompanyName =
+    inferPriceBookCompany(source, flattened) || inferClientName(source, flattened)
+
+  const items: ParsedImportRow[] = []
+  const flagged: FlaggedImportRow[] = []
+
+  flattened.forEach((row, idx) => {
+    const mapped = mapFlexibleItem(row, items.length)
+    const rawText = Object.entries(row)
+      .filter(([k]) => !k.startsWith('__'))
+      .map(([, v]) => textValue(v))
+      .filter(Boolean)
+      .join(' | ')
+
+    if (!mapped) {
+      if (rawText) {
+        flagged.push({
+          id: generateId(),
+          rowIndex: idx + 1,
+          rawText,
+          reason: 'Could not identify equipment description (may be header/note row)',
+          description: textValue(pickField(row, ITEM_ALIASES.description)) || rawText.slice(0, 100),
+          quantity: Math.max(1, parseNumeric(pickField(row, ITEM_ALIASES.quantity)) || 1),
+          unit: textValue(pickField(row, ITEM_ALIASES.unit), 'PCS') || 'PCS',
+          rate: Math.max(0, parseNumeric(pickField(row, ITEM_ALIASES.rate)) || 0),
+          sizeInch: textValue(pickField(row, ITEM_ALIASES.size)),
+          classRating: textValue(pickField(row, ITEM_ALIASES.class)),
+          remarks: textValue(pickField(row, ITEM_ALIASES.remarks)),
+          companyName: cleanDetectedCompanyName(textValue(pickField(row, [...ITEM_ALIASES.client, '__detectedCompany']))) || detectedCompanyName,
+          raw: row,
+        })
+      }
+      return
+    }
+
+    const rawRate = parseNumeric(pickField(row, ITEM_ALIASES.rate))
+    const rawAmount = parseNumeric(pickField(row, ITEM_ALIASES.amount))
+    const hasFileRate =
+      (Number.isFinite(rawRate) && rawRate > 0) ||
+      (Number.isFinite(rawAmount) && rawAmount > 0) ||
+      (row.__hasFileRate === true && mapped.rate > 0)
+
+    const rowCompany =
+      cleanDetectedCompanyName(
+        textValue(pickField(row, [...ITEM_ALIASES.client, '__detectedCompany'])),
+      ) || detectedCompanyName
+
+    items.push({
+      id: mapped.id,
+      include: true,
+      sNo: items.length + 1,
+      description: mapped.description,
+      sizeInch: mapped.sizeInch || '',
+      classRating: mapped.classRating || '',
+      quantity: mapped.quantity,
+      unit: mapped.unit || 'PCS',
+      rate: hasFileRate ? mapped.rate : 0,
+      amount: hasFileRate ? mapped.quantity * mapped.rate : 0,
+      hasFileRate,
+      rateSource: hasFileRate ? 'file' : 'manual',
+      remarks: mapped.remarks || '',
+      serialNo: mapped.serialNo,
+      category: textValue(pickField(row, ITEM_ALIASES.category), 'Other') || 'Other',
+      companyName: rowCompany,
+      taxRate: mapped.taxRate ?? 15,
+      raw: row,
+    })
+  })
+
+  const isValveDoc =
+    items.some((it) => Boolean(it.sizeInch || it.classRating)) ||
+    /valve|hydro/i.test(source.name)
+
+  quoteMeta.quoteType = isValveDoc ? 'valve' : 'standard'
+
+  if (items.length === 0) {
+    warnings.push('No structured items found deterministically. Use "Smart Parse with AI" for unstructured layouts.')
+  }
+
+  return {
+    items,
+    flagged,
+    detectedCompanyName,
+    quoteMeta,
+    warnings,
+    usedAI: false,
+  }
+}
+
+/**
+ * Calls server-side `/api/parse-equipment` powered by Gemini to extract messy
+ * Excel, CSV, or PDF (including scanned PDF) equipment lists & prices.
+ */
+export async function parseEquipmentWithAI(
+  source: ImportSource,
+  mode: 'quotation' | 'pricebook' = 'quotation',
+): Promise<ParsedEquipmentPayload> {
+  const ext = extensionOf(source.name)
+  let fileBase64: string | undefined
+  let mimeType: string | undefined
+  let extractedText: string | undefined
+
+  if (ext === 'pdf') {
+    const bytes = await readBytes(source)
+    fileBase64 = uint8ToBase64(bytes)
+    mimeType = 'application/pdf'
+    try {
+      const pdf = await extractPdfContent(bytes)
+      extractedText = pdf.fullText
+    } catch {
+      // Scanned PDF: rely on multimodal inlineData
+    }
+  } else if (ext === 'xlsx' || ext === 'xls') {
+    const bytes = await readBytes(source)
+    extractedText = await workbookToCsvText(bytes)
+  } else {
+    extractedText = await readTextSource(source)
+  }
+
+  const configuredBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim()
+  const parseEndpoint = configuredBase
+    ? `${configuredBase.replace(/\/+$/, '')}/api/parse-equipment`
+    : typeof window !== 'undefined' && window.location?.protocol === 'file:'
+      ? ''
+      : '/api/parse-equipment'
+
+  if (!parseEndpoint) {
+    throw new Error(
+      'AI file parsing requires a connected QuoteFlow AI server when running offline in standalone desktop mode. Deterministic Excel/CSV/PDF parsing remains available offline.',
+    )
+  }
+
+  const response = await fetch(parseEndpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fileName: source.name,
+      mimeType,
+      fileBase64,
+      extractedText,
+      mode,
+      modelMode: 'auto',
+    }),
+  })
+
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    throw new Error((data && data.error) || `AI parse failed (${response.status})`)
+  }
+
+  const fileCompany = clientNameFromFileName(source.name)
+  const rawCompany = cleanDetectedCompanyName(String(data.companyName || ''))
+  const detectedCompanyName =
+    rawCompany && !isGenericImportName(rawCompany)
+      ? rawCompany
+      : !isGenericImportName(fileCompany)
+        ? fileCompany
+        : ''
+
+  const rawItems = Array.isArray(data.items) ? data.items : []
+  const items: ParsedImportRow[] = rawItems
+    .filter((it: unknown): it is UnknownRecord => isRecord(it) && Boolean(textValue(it.description)))
+    .map((it: UnknownRecord, idx: number) => {
+      const qty = Math.max(1, parseNumeric(it.quantity) || 1)
+      const rate = Math.max(0, parseNumeric(it.rate) || 0)
+      const hasFileRate = Boolean(it.hasFileRate) && rate > 0
+      const rowCompany = cleanDetectedCompanyName(textValue(it.companyName)) || detectedCompanyName
+      return {
+        id: generateId(),
+        include: true,
+        sNo: Number.isFinite(Number(it.sNo)) ? Number(it.sNo) : idx + 1,
+        description: textValue(it.description),
+        sizeInch: textValue(it.sizeInch),
+        classRating: textValue(it.classRating),
+        quantity: qty,
+        unit: textValue(it.unit, 'PCS') || 'PCS',
+        rate: hasFileRate ? rate : 0,
+        amount: hasFileRate ? qty * rate : 0,
+        hasFileRate,
+        rateSource: hasFileRate ? 'file' : 'manual',
+        remarks: textValue(it.remarks),
+        serialNo: textValue(it.serialNo) || undefined,
+        category: textValue(it.category, 'Other') || 'Other',
+        companyName: rowCompany,
+        taxRate: 15,
+      }
+    })
+
+  return {
+    items,
+    flagged: [],
+    detectedCompanyName,
+    quoteMeta: {
+      attnTo: textValue(data.attnTo) || undefined,
+      ref: textValue(data.ref) || undefined,
+      date: textValue(data.date) || undefined,
+      location: textValue(data.location) || undefined,
+      project: textValue(data.project) || undefined,
+      quoteType: data.quoteType === 'valve' ? 'valve' : 'standard',
+    },
+    warnings: Array.isArray(data.warnings) ? data.warnings.map(String) : [],
+    usedAI: true,
   }
 }
 
 function mapClient(value: unknown, row: UnknownRecord, overrideName?: string): Client {
   const source = isRecord(value) ? value : {}
-  const name =
-    (overrideName && /^(unknown client|unknown|n\/a|-)$/i.test(overrideName) ? '' : overrideName) ||
-    textValue(pickField(source, ['name', 'clientName'])) ||
-    textValue(pickField(row, ITEM_ALIASES.client)) ||
-    'Imported Client'
+  const companyRaw =
+    (overrideName && !/^(unknown client|unknown|n\/a|-)$/i.test(overrideName) && !isVendorName(overrideName)
+      ? overrideName
+      : '') ||
+    cleanDetectedCompanyName(textValue(pickField(source, ['company', 'companyName']))) ||
+    cleanDetectedCompanyName(textValue(pickField(row, ['clientCompany', 'company', '__detectedCompany']))) ||
+    ''
+  const attnRaw =
+    textValue(pickField(source, ['name', 'contactPerson', 'attnTo'])) ||
+    textValue(pickField(row, ['attnTo', 'contactPerson', 'clientName'])) ||
+    ''
+  const idSeed = companyRaw || attnRaw || 'company'
   return {
     id:
       textValue(pickField(source, ['id', 'clientId'])) ||
-      `client-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`,
-    name,
+      `client-${idSeed.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`,
+    name: isVendorName(attnRaw) ? '' : attnRaw,
     email: textValue(pickField(source, ['email', 'clientEmail']) || pickField(row, ['clientEmail', 'email'])),
     phone: textValue(pickField(source, ['phone', 'clientPhone']) || pickField(row, ['clientPhone', 'phone'])),
     address: textValue(pickField(source, ['address', 'clientAddress']) || pickField(row, ['clientAddress', 'address'])),
     vatNumber: textValue(pickField(source, ['vatNumber', 'vat', 'taxNumber']) || pickField(row, ['clientVatNumber', 'vatNumber'])),
-    company:
-      textValue(pickField(source, ['company', 'companyName']) || pickField(row, ['clientCompany', 'company'])) || name,
-    contactPerson: textValue(pickField(source, ['contactPerson', 'attnTo']) || pickField(row, ['attnTo', 'contactPerson'])),
+    company: companyRaw,
+    contactPerson: isVendorName(attnRaw) ? '' : attnRaw,
   }
 }
 
@@ -658,7 +1487,8 @@ export function normalizeImportedQuotation(
 
   const type: Quotation['type'] =
     textValue(pickField(row, ['type'])).toLowerCase() === 'valve' ||
-    /hydro/i.test(textValue(pickField(row, ['pdfHeading', 'title', 'subject'])))
+    /hydro/i.test(textValue(pickField(row, ['pdfHeading', 'title', 'subject']))) ||
+    items.some((it) => Boolean(it.sizeInch || it.classRating))
       ? 'valve'
       : 'standard'
   const quoteNumber =
@@ -711,7 +1541,7 @@ export function normalizeImportedQuotation(
         }))
       : [],
     title: textValue(pickField(row, ['title', 'subject']), 'Hydro Test Services'),
-    attnTo: textValue(pickField(row, ['attnTo', 'attention'])),
+    attnTo: textValue(pickField(row, ['attnTo', 'attention'])) || client.name || '',
     ref: textValue(pickField(row, ['ref', 'reference'])),
     poNumber: textValue(pickField(row, ['poNumber', 'po'])),
     location: textValue(pickField(row, ['location'])),

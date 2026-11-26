@@ -21,20 +21,27 @@ import { normalizeImportedQuotation } from '@/utils/quotationImport'
 const defaultSettings: Settings = {
   company: {
     name: 'Universal Inspection Co. Ltd.',
-    address: 'Office No. 123, Business Tower, Al Hamra District, Riyadh, Saudi Arabia',
-    phone: '+966 11 123 4567',
-    email: 'info@universalinspection.sa',
-    website: 'www.universalinspection.sa',
-    vatNumber: '100123456789001',
+    address: 'P.O. Box No. 2072, Jubail 31951, K.S.A.',
+    phone: '+966 13 367 0515 / +966 13 344 8882',
+    email: 'info@ui.com.sa',
+    website: 'www.ui.com.sa',
+    vatNumber: '2055011643',
     panNumber: '',
-    cinNumber: '',
+    cinNumber: '2055011643',
   },
   letterhead: {
     logoPosition: 'left',
     showLogo: true,
     headerText: 'Quotation',
-    footerText: 'Thank you for your business!',
+    footerText: 'P.O. Box No. 2072, Jubail 31951, K.S.A. | Tel: +966 13 367 0515 | www.ui.com.sa',
+    showHeaderImage: true,
+    showFooterImage: true,
+    showWatermark: true,
+    watermarkOpacity: 0.1,
+    watermarkScale: 1,
+    watermarkPosition: 'center',
     backgroundOpacity: 0.05,
+    documentFormat: 'uic-official',
   },
   signature: {
     name: 'Authorized Signatory',
@@ -42,11 +49,11 @@ const defaultSettings: Settings = {
     showSignature: true,
   },
   branding: {
-    primaryColor: '#6366f1',
-    secondaryColor: '#06b6d4',
-    fontFamily: 'Inter',
-    theme: 'minimalism',
-    accentColor: '#f43f5e',
+    primaryColor: '#4f46e5',
+    secondaryColor: '#0284c7',
+    fontFamily: 'Plus Jakarta Sans',
+    theme: 'glassmorphism',
+    accentColor: '#e11d48',
     borderRadius: 'lg',
     animationsEnabled: true,
     reducedMotion: false,
@@ -81,7 +88,7 @@ const defaultCompanies: Company[] = [
 ]
 
 const defaultPreferences: UserPreferences = {
-  theme: 'minimalism',
+  theme: 'glassmorphism',
   language: 'en',
   rtlEnabled: false,
   sidebarCollapsed: false,
@@ -90,6 +97,10 @@ const defaultPreferences: UserPreferences = {
   reducedMotion: false,
   recentClients: [],
   favoriteItems: [],
+  autoSaveDrafts: true,
+  autoPreviewOnSave: true,
+  saveShortcut: 'ctrl+s',
+  previewShortcut: 'ctrl+p',
 }
 
 const initialQuotations: Quotation[] = []
@@ -184,6 +195,25 @@ function normalizePriceBookItem(item: Partial<PriceBookItem> | null | undefined,
   }
 }
 
+function cleanLegacyCompany(company: Settings['company']): Settings['company'] {
+  const isLegacyAddress =
+    company.address === 'Office No. 123, Business Tower, Al Hamra District, Riyadh, Saudi Arabia'
+  return {
+    ...company,
+    address: isLegacyAddress ? defaultSettings.company.address : company.address,
+    phone: company.phone === '+966 11 123 4567' ? defaultSettings.company.phone : company.phone,
+    email: company.email === 'info@universalinspection.sa' ? defaultSettings.company.email : company.email,
+    website:
+      company.website === 'www.universalinspection.sa'
+        ? defaultSettings.company.website
+        : company.website,
+    vatNumber:
+      company.vatNumber === '100123456789001'
+        ? defaultSettings.company.vatNumber
+        : company.vatNumber,
+  }
+}
+
 function mergeSettings(base: Settings, partial?: Partial<Settings>): Settings {
   if (!partial || typeof partial !== 'object') return base
   const section = <T>(value: unknown, fallback: T): T =>
@@ -191,9 +221,12 @@ function mergeSettings(base: Settings, partial?: Partial<Settings>): Settings {
       ? ({ ...fallback, ...(value as Partial<T>) } as T)
       : fallback
   const defaults = section(partial.defaults, base.defaults)
+  const rawLetterhead = section(partial.letterhead, base.letterhead)
+  const docFormat =
+    rawLetterhead.documentFormat === 'valve-test' ? 'valve-test' : 'uic-official'
   return {
-    company: section(partial.company, base.company),
-    letterhead: section(partial.letterhead, base.letterhead),
+    company: cleanLegacyCompany(section(partial.company, base.company)),
+    letterhead: { ...rawLetterhead, documentFormat: docFormat },
     signature: section(partial.signature, base.signature),
     branding: section(partial.branding, base.branding),
     numbering: section(partial.numbering, base.numbering),
@@ -288,7 +321,21 @@ function normalizePersistedState(persisted: unknown): Record<string, unknown> {
       ? source.activeCompanyId
       : companies[0].id
 
-  return { ...source, priceBook, companies, activeCompanyId }
+  const rawPrefs =
+    typeof source.preferences === 'object' && source.preferences !== null
+      ? ({ ...(source.preferences as Record<string, unknown>) } as Record<string, unknown>)
+      : undefined
+  if (rawPrefs && (rawPrefs.theme === 'neumorphism' || rawPrefs.theme === 'glass' || rawPrefs.theme === 'arctic')) {
+    rawPrefs.theme = 'glassmorphism'
+  }
+
+  return {
+    ...source,
+    ...(rawPrefs ? { preferences: rawPrefs } : {}),
+    priceBook,
+    companies,
+    activeCompanyId,
+  }
 }
 
 export const useStore = create<StoreState>()(
@@ -428,11 +475,39 @@ export const useStore = create<StoreState>()(
         }),
 
       updateCompany: (id, data) =>
-        set((state) => ({
-          companies: state.companies.map((company) =>
-            company.id === id ? { ...company, ...data } : company,
-          ),
-        })),
+        set((state) => {
+          const target = state.companies.find((company) => company.id === id)
+          if (!target) return {}
+          const updatedCompany: Company = { ...target, ...data, id: target.id }
+          const companies = state.companies.map((company) =>
+            company.id === id ? updatedCompany : company,
+          )
+          const isDefault = Boolean(updatedCompany.isDefault || updatedCompany.id === DEFAULT_COMPANY_ID)
+          if (!isDefault) {
+            return { companies }
+          }
+          return {
+            companies,
+            settings: {
+              ...state.settings,
+              company: {
+                ...state.settings.company,
+                name: updatedCompany.name || state.settings.company.name,
+                vatNumber:
+                  updatedCompany.vatNumber !== undefined
+                    ? updatedCompany.vatNumber
+                    : state.settings.company.vatNumber,
+              },
+              defaults: {
+                ...state.settings.defaults,
+                currency: updatedCompany.currency || state.settings.defaults.currency,
+                taxRate: Number.isFinite(updatedCompany.taxRate)
+                  ? updatedCompany.taxRate
+                  : state.settings.defaults.taxRate,
+              },
+            },
+          }
+        }),
 
       updateSettings: (settings) =>
         set((state) => {
@@ -593,9 +668,36 @@ export const useStore = create<StoreState>()(
           settings: {
             ...current.settings,
             ...((normalized.settings as Partial<Settings> | undefined) || {}),
-            company: {
+            company: cleanLegacyCompany({
               ...current.settings.company,
               ...((normalized.settings as Settings | undefined)?.company || {}),
+            }),
+            letterhead: {
+              ...current.settings.letterhead,
+              ...((normalized.settings as Settings | undefined)?.letterhead || {}),
+              documentFormat:
+                (normalized.settings as Settings | undefined)?.letterhead?.documentFormat === 'valve-test'
+                  ? 'valve-test'
+                  : 'uic-official',
+            },
+            signature: {
+              ...current.settings.signature,
+              ...((normalized.settings as Settings | undefined)?.signature || {}),
+            },
+            branding: {
+              ...current.settings.branding,
+              ...((normalized.settings as Settings | undefined)?.branding || {}),
+              theme:
+                (normalized.settings as Settings | undefined)?.branding?.theme &&
+                ['glassmorphism', 'maximalism', 'minimalism'].includes(
+                  (normalized.settings as Settings).branding.theme,
+                )
+                  ? (normalized.settings as Settings).branding.theme
+                  : current.settings.branding.theme,
+            },
+            numbering: {
+              ...current.settings.numbering,
+              ...((normalized.settings as Settings | undefined)?.numbering || {}),
             },
             defaults: {
               ...current.settings.defaults,

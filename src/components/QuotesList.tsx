@@ -1,4 +1,4 @@
-﻿"use client"
+"use client"
 
 import { motion, AnimatePresence } from 'motion/react'
 import {
@@ -62,6 +62,7 @@ export function QuotesList() {
     settings,
     companies,
     activeCompanyId,
+    priceBook,
     addPriceBookItem,
     addCompany,
     setActiveCompany,
@@ -190,16 +191,46 @@ export function QuotesList() {
       } else {
         const imported = groups
           .map((group, index) => {
-            // Create/select company for this quotation
-            const companyId = getOrCreateCompany(group.clientName)
+            const companyId = getOrCreateCompany(group.clientName || 'Imported Company')
             if (index === 0) setActiveCompany(companyId)
             const head = group.rows[0] || {}
             const merged = {
               ...head,
-              client: group.clientName,
+              client: group.clientName || 'Imported Company',
               items: group.rows,
             }
-            return normalizeImportedQuotation(merged, { settings, index, clientName: group.clientName })
+            const normalizedQuote = normalizeImportedQuotation(merged, {
+              settings,
+              index,
+              clientName: group.clientName || 'Imported Company',
+            })
+            if (!normalizedQuote) return null
+            // Auto-fill missing rates from the company's Price Book
+            const matchedItems = normalizedQuote.items.map((item) => {
+              if (item.rate > 0) return item
+              const pbItem = priceBook.find(
+                (p) =>
+                  (p.companyId || 'company-uic') === companyId &&
+                  p.description.trim().toLowerCase() === item.description.trim().toLowerCase(),
+              )
+              if (!pbItem) return item
+              return {
+                ...item,
+                rate: pbItem.rate,
+                amount: Math.round(item.quantity * pbItem.rate * 100) / 100,
+                rateSource: 'pricebook' as const,
+                matchedPriceBookId: pbItem.id,
+              }
+            })
+            const subtotal = matchedItems.reduce((s, it) => s + it.quantity * it.rate, 0)
+            const tax = Math.round((subtotal * 15)) / 100
+            return {
+              ...normalizedQuote,
+              items: matchedItems,
+              subtotal,
+              tax,
+              total: Math.round((subtotal + tax) * 100) / 100,
+            }
           })
           .filter((quote): quote is Quotation => quote !== null)
         if (imported.length === 0) throw new Error('No valid quotations were found in the selected files')
@@ -329,8 +360,8 @@ export function QuotesList() {
             bVal = b.quoteNumber.toLowerCase()
             break
           case 'client':
-            aVal = (a.client?.name || '').toLowerCase()
-            bVal = (b.client?.name || '').toLowerCase()
+            aVal = (a.client?.company || a.client?.name || '').toLowerCase()
+            bVal = (b.client?.company || b.client?.name || '').toLowerCase()
             break
           case 'type':
             aVal = a.type
@@ -586,9 +617,13 @@ export function QuotesList() {
                       </td>
                       <td className="px-4 py-3">
                         <div>
-                          <p className="font-medium text-text-primary truncate max-w-xs">{quote.client.name}</p>
-                          {quote.client.company && (
-                            <p className="text-xs text-text-muted truncate max-w-xs">{quote.client.company}</p>
+                          <p className="font-medium text-text-primary truncate max-w-xs">
+                            {quote.client?.company || quote.client?.name || 'Unnamed Company'}
+                          </p>
+                          {(quote.attnTo || quote.client?.name) && (
+                            <p className="text-xs text-text-muted truncate max-w-xs">
+                              Attn to: {quote.attnTo || quote.client?.name}
+                            </p>
                           )}
                         </div>
                       </td>

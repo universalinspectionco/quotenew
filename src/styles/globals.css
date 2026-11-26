@@ -1,4 +1,4 @@
-﻿@import "tailwindcss";
+@import "tailwindcss";
 
 @theme {
   --color-primary: #6366f1;
@@ -25,8 +25,8 @@
   --color-border-default: rgba(148, 163, 184, 0.25);
   --color-border-strong: rgba(148, 163, 184, 0.4);
 
-  --font-sans: 'Inter', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', monospace;
+  --font-sans: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
 
   --shadow-glass: 0 8px 32px rgba(0, 0, 0, 0.37);
   --shadow-glass-hover: 0 12px 40px rgba(0, 0, 0, 0.45);
@@ -46,7 +46,7 @@
 }
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 @layer base {
@@ -61,6 +61,41 @@
   body {
     @apply bg-bg-primary text-text-primary font-sans antialiased;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .reduce-motion *,
+  .reduce-motion *::before,
+  .reduce-motion *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  [data-theme="glassmorphism"] body {
+    background-color: #edf2fb;
+    background-image:
+      radial-gradient(at 12% 18%, rgba(99, 102, 241, 0.22) 0px, transparent 48%),
+      radial-gradient(at 88% 12%, rgba(56, 189, 248, 0.22) 0px, transparent 46%),
+      radial-gradient(at 78% 82%, rgba(244, 114, 182, 0.16) 0px, transparent 50%),
+      radial-gradient(at 18% 85%, rgba(16, 185, 129, 0.12) 0px, transparent 45%);
+    background-attachment: fixed;
+  }
+
+  [data-theme="glassmorphism"] select,
+  [data-theme="minimalism"] select {
+    color: var(--color-text-primary);
+  }
+
+  [data-theme="glassmorphism"] option,
+  [data-theme="minimalism"] option {
+    background-color: #ffffff;
+    color: #0f172a;
+  }
+
+  [data-theme="maximalism"] option {
+    background-color: #241546;
+    color: #fdf4ff;
   }
 
   ::selection {
@@ -95,6 +130,34 @@
 
   .glass-elevated {
     @apply bg-bg-glass backdrop-blur-2xl border border-border-subtle shadow-glass;
+  }
+
+  [data-theme="glassmorphism"] .glass {
+    background: rgba(255, 255, 255, 0.62);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    border-color: rgba(255, 255, 255, 0.76);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.85),
+      0 4px 20px rgba(15, 23, 42, 0.06);
+  }
+
+  [data-theme="glassmorphism"] .glass-elevated {
+    background: rgba(255, 255, 255, 0.68);
+    backdrop-filter: blur(28px) saturate(190%);
+    -webkit-backdrop-filter: blur(28px) saturate(190%);
+    border-color: rgba(255, 255, 255, 0.82);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.9),
+      0 12px 36px rgba(15, 23, 42, 0.08);
+  }
+
+  [data-theme="glassmorphism"] .glass-hover:hover {
+    background: rgba(255, 255, 255, 0.86);
+    border-color: rgba(99, 102, 241, 0.3);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.95),
+      0 8px 24px rgba(15, 23, 42, 0.1);
   }
 
   .text-gradient {

@@ -1,4 +1,4 @@
-﻿"use client"
+"use client"
 
 import { motion } from 'motion/react'
 import {
@@ -12,17 +12,9 @@ import {
   ArrowUpRight,
   CheckCircle,
   XCircle,
-  Filter,
 } from 'lucide-react'
 import { useStore } from '@/services/store'
 import { formatCurrency, formatDate } from '@/utils/formatters'
-
-const statCards = [
-  { id: 'total-quotes', label: 'Total Quotations', icon: FileText, color: 'from-primary to-secondary', trend: '+12%', trendLabel: 'vs last month' },
-  { id: 'revenue', label: 'Total Revenue', icon: DollarSign, color: 'from-success to-emerald-400', trend: '+23%', trendLabel: 'vs last month' },
-  { id: 'conversion', label: 'Conversion Rate', icon: TrendingUp, color: 'from-secondary to-primary', trend: '+5.2%', trendLabel: 'vs last quarter' },
-  { id: 'clients', label: 'Active Clients', icon: Users, color: 'from-accent to-rose-400', trend: '+8', trendLabel: 'new this month' },
-] as const
 
 function relativeTime(iso: string): string {
   const timestamp = new Date(iso).getTime()
@@ -37,16 +29,7 @@ function relativeTime(iso: string): string {
 }
 
 export function Dashboard() {
-  const { quotations, settings, setView, setSelectedQuote } = useStore()
-
-  const stats = {
-    totalQuotes: quotations.length,
-    totalRevenue: quotations.filter(q => q.status === 'approved').reduce((sum, q) => sum + q.total, 0),
-    conversionRate: quotations.length > 0
-      ? ((quotations.filter(q => q.status === 'approved').length / quotations.length) * 100).toFixed(1)
-      : '0.0',
-    activeClients: new Set(quotations.map(q => q.client?.id).filter(Boolean)).size,
-  }
+  const { quotations, companies, settings, setView, setSelectedQuote } = useStore()
 
   const statusCounts = {
     draft: quotations.filter(q => q.status === 'draft').length,
@@ -55,6 +38,59 @@ export function Dashboard() {
     rejected: quotations.filter(q => q.status === 'rejected').length,
     expired: quotations.filter(q => q.status === 'expired').length,
   }
+
+  const approvedRevenue = quotations
+    .filter(q => q.status === 'approved')
+    .reduce((sum, q) => sum + q.total, 0)
+  const pipelineTotal = quotations.reduce((sum, q) => sum + q.total, 0)
+
+  const stats = {
+    totalQuotes: quotations.length,
+    totalRevenue: approvedRevenue,
+    conversionRate: quotations.length > 0
+      ? ((statusCounts.approved / quotations.length) * 100).toFixed(1)
+      : '0.0',
+    activeClients: new Set(
+      quotations
+        .map(q => (q.client?.company || q.client?.id || '').trim().toLowerCase())
+        .filter(Boolean),
+    ).size,
+  }
+
+  const statCards = [
+    {
+      id: 'total-quotes',
+      label: 'Total Quotations',
+      value: String(stats.totalQuotes),
+      icon: FileText,
+      color: 'from-primary to-secondary',
+      detail: `${statusCounts.draft + statusCounts.sent} open in pipeline`,
+    },
+    {
+      id: 'revenue',
+      label: 'Approved Revenue',
+      value: formatCurrency(stats.totalRevenue, settings.defaults.currency),
+      icon: DollarSign,
+      color: 'from-success to-emerald-400',
+      detail: `${formatCurrency(pipelineTotal, settings.defaults.currency)} total quoted`,
+    },
+    {
+      id: 'conversion',
+      label: 'Approval Rate',
+      value: `${stats.conversionRate}%`,
+      icon: TrendingUp,
+      color: 'from-secondary to-primary',
+      detail: `${statusCounts.approved} of ${stats.totalQuotes} approved`,
+    },
+    {
+      id: 'clients',
+      label: 'Quoted Companies',
+      value: String(stats.activeClients),
+      icon: Users,
+      color: 'from-accent to-rose-400',
+      detail: `${companies.length} in Price Book`,
+    },
+  ]
 
   const recentQuotes = [...quotations]
     .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
@@ -67,8 +103,8 @@ export function Dashboard() {
       quote.status === 'sent' ? 'Quotation sent' :
       quote.status === 'rejected' ? 'Quotation needs revision' :
       quote.status === 'expired' ? 'Quotation expired' :
-      'Quotation created',
-    subtitle: `${quote.quoteNumber} · ${quote.client?.name || 'Unknown client'}`,
+      'Quotation updated',
+    subtitle: `${quote.quoteNumber} · ${quote.client?.company || quote.client?.name || 'Unknown company'}`,
     time: relativeTime(quote.updatedAt),
     status: quote.status,
   }))
@@ -84,13 +120,13 @@ export function Dashboard() {
           <h1 className="text-2xl md:text-3xl font-bold bg-gradient-to-r from-text-primary to-text-secondary bg-clip-text text-transparent">
             Dashboard
           </h1>
-          <p className="text-text-muted mt-1">Welcome back! Here's what's happening with your quotations.</p>
+          <p className="text-text-muted mt-1">Overview of UIC quotations, pipeline value, and activity.</p>
         </div>
         <motion.button
           whileHover={{ scale: 1.02 }}
           whileTap={{ scale: 0.98 }}
           onClick={() => { setSelectedQuote(undefined); setView('editor') }}
-          className="flex items-center gap-2 glass-hover px-4 py-2 rounded-xl font-medium self-end sm:self-auto"
+          className="flex items-center gap-2 glass-hover px-4 py-2 rounded-xl font-medium self-end sm:self-auto border border-primary/25 text-primary"
         >
           <Plus className="w-4 h-4" />
           New Quotation
@@ -111,27 +147,18 @@ export function Dashboard() {
             transition={{ delay: 0.1 + index * 0.05 }}
             className="glass-elevated p-5 rounded-2xl border border-border-subtle hover:shadow-glass-hover transition-all duration-300 group"
           >
-            <div className="flex items-start justify-between">
-              <div>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
                 <p className="text-text-muted text-sm font-medium">{card.label}</p>
-                <p className={`text-3xl font-bold mt-1 bg-gradient-to-r ${card.color} bg-clip-text text-transparent`}>
-                  {card.id === 'total-quotes' && stats.totalQuotes}
-                  {card.id === 'revenue' && formatCurrency(stats.totalRevenue, settings.defaults.currency)}
-                  {card.id === 'conversion' && `${stats.conversionRate}%`}
-                  {card.id === 'clients' && stats.activeClients}
+                <p className={`text-2xl xl:text-3xl font-bold mt-1 bg-gradient-to-r ${card.color} bg-clip-text text-transparent tabular-nums truncate`}>
+                  {card.value}
                 </p>
               </div>
-              <div className={`w-12 h-12 rounded-xl bg-gradient-to-br ${card.color} flex items-center justify-center`}>
-                <card.icon className="w-6 h-6 text-white" />
+              <div className={`w-11 h-11 rounded-xl bg-gradient-to-br ${card.color} flex items-center justify-center shrink-0`}>
+                <card.icon className="w-5 h-5 text-white" />
               </div>
             </div>
-            <div className="mt-4 flex items-center gap-2">
-              <span className="text-success text-sm font-medium flex items-center gap-1">
-                <ArrowUpRight className="w-3 h-3" />
-                {card.trend}
-              </span>
-              <span className="text-text-muted text-sm">{card.trendLabel}</span>
-            </div>
+            <p className="mt-4 text-text-muted text-xs tabular-nums truncate">{card.detail}</p>
           </motion.div>
         ))}
       </motion.div>
@@ -166,9 +193,9 @@ export function Dashboard() {
                   className="p-5 hover:bg-bg-secondary transition-colors cursor-pointer group"
                   onClick={() => { setSelectedQuote(quote.id); setView('editor'); }}
                 >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-4">
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-4 min-w-0">
+                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                         quote.status === 'approved' ? 'bg-success/20 text-success' :
                         quote.status === 'sent' ? 'bg-primary/20 text-primary' :
                         quote.status === 'draft' ? 'bg-warning/20 text-warning' :
@@ -177,12 +204,12 @@ export function Dashboard() {
                       }`}>
                         <FileText className="w-5 h-5" />
                       </div>
-                      <div>
-                        <p className="font-medium text-text-primary">{quote.quoteNumber}</p>
-                        <p className="text-sm text-text-muted">{quote.client?.name || 'Unknown client'} • {formatDate(quote.date)}</p>
+                      <div className="min-w-0">
+                        <p className="font-medium text-text-primary truncate">{quote.quoteNumber}</p>
+                        <p className="text-sm text-text-muted truncate">{quote.client?.company || quote.client?.name || 'Unknown company'} • {formatDate(quote.date)}</p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 shrink-0">
                       <span className={`px-2 py-1 rounded-full text-xs font-medium ${
                         quote.status === 'approved' ? 'bg-success/20 text-success' :
                         quote.status === 'sent' ? 'bg-primary/20 text-primary' :
@@ -192,7 +219,7 @@ export function Dashboard() {
                       }`}>
                         {quote.status.charAt(0).toUpperCase() + quote.status.slice(1)}
                       </span>
-                      <span className="font-semibold text-text-primary">{formatCurrency(quote.total, settings.defaults.currency)}</span>
+                      <span className="font-semibold text-text-primary tabular-nums">{formatCurrency(quote.total, settings.defaults.currency)}</span>
                     </div>
                   </div>
                 </motion.div>
@@ -247,7 +274,7 @@ export function Dashboard() {
                   <span className="font-medium text-text-secondary">{status.label}</span>
                 </div>
                 <div className="flex items-center gap-4">
-                  <span className="text-2xl font-bold text-text-primary">{status.count}</span>
+                  <span className="text-2xl font-bold text-text-primary tabular-nums">{status.count}</span>
                   <div className="w-24 h-2 bg-bg-tertiary rounded-full overflow-hidden">
                     <motion.div
                       initial={{ width: 0 }}
@@ -270,37 +297,46 @@ export function Dashboard() {
       >
         <div className="p-5 border-b border-border-subtle flex items-center justify-between">
           <h2 className="text-lg font-semibold">Recent Activity</h2>
-          <Filter className="w-5 h-5 text-text-muted" />
+          <span className="text-xs text-text-muted tabular-nums">
+            Latest {recentActivity.length} quotation{recentActivity.length === 1 ? '' : 's'}
+          </span>
         </div>
         <div className="divide-y divide-border-subtle">
-          {recentActivity.map((activity, index) => (
-            <motion.div
-              key={activity.id}
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ delay: 0.3 + index * 0.05 }}
-              className="p-5 flex items-center gap-4 hover:bg-bg-secondary transition-colors"
-            >
-              <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${
-                activity.status === 'approved' ? 'bg-success/20 text-success' :
-                activity.status === 'rejected' ? 'bg-error/20 text-error' :
-                activity.status === 'sent' ? 'bg-primary/20 text-primary' :
-                activity.status === 'expired' ? 'bg-secondary/20 text-secondary' :
-                'bg-warning/20 text-warning'
-              }`}>
-                {activity.status === 'approved' && <CheckCircle className="w-5 h-5" />}
-                {activity.status === 'rejected' && <XCircle className="w-5 h-5" />}
-                {activity.status === 'sent' && <ArrowUpRight className="w-5 h-5" />}
-                {activity.status === 'expired' && <AlertTriangle className="w-5 h-5" />}
-                {activity.status === 'draft' && <FileText className="w-5 h-5" />}
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="font-medium text-text-primary">{activity.title}</p>
-                <p className="text-sm text-text-muted truncate">{activity.subtitle}</p>
-              </div>
-              <span className="text-xs text-text-muted whitespace-nowrap">{activity.time}</span>
-            </motion.div>
-          ))}
+          {recentActivity.length > 0 ? (
+            recentActivity.map((activity, index) => (
+              <motion.div
+                key={activity.id}
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ delay: 0.3 + index * 0.05 }}
+                className="p-5 flex items-center gap-4 hover:bg-bg-secondary transition-colors cursor-pointer"
+                onClick={() => { setSelectedQuote(activity.id); setView('editor') }}
+              >
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  activity.status === 'approved' ? 'bg-success/20 text-success' :
+                  activity.status === 'rejected' ? 'bg-error/20 text-error' :
+                  activity.status === 'sent' ? 'bg-primary/20 text-primary' :
+                  activity.status === 'expired' ? 'bg-secondary/20 text-secondary' :
+                  'bg-warning/20 text-warning'
+                }`}>
+                  {activity.status === 'approved' && <CheckCircle className="w-5 h-5" />}
+                  {activity.status === 'rejected' && <XCircle className="w-5 h-5" />}
+                  {activity.status === 'sent' && <ArrowUpRight className="w-5 h-5" />}
+                  {activity.status === 'expired' && <AlertTriangle className="w-5 h-5" />}
+                  {activity.status === 'draft' && <FileText className="w-5 h-5" />}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-medium text-text-primary">{activity.title}</p>
+                  <p className="text-sm text-text-muted truncate">{activity.subtitle}</p>
+                </div>
+                <span className="text-xs text-text-muted whitespace-nowrap tabular-nums">{activity.time}</span>
+              </motion.div>
+            ))
+          ) : (
+            <div className="p-8 text-center text-sm text-text-muted">
+              No recent quotation activity yet.
+            </div>
+          )}
         </div>
       </motion.section>
     </div>
