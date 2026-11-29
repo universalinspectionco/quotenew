@@ -72,7 +72,7 @@
     scroll-behavior: auto !important;
   }
 
-  [data-theme="glassmorphism"] body {
+  [data-theme="neumorphism"] body {
     background-color: #edf2fb;
     background-image:
       radial-gradient(at 12% 18%, rgba(99, 102, 241, 0.22) 0px, transparent 48%),
@@ -82,12 +82,12 @@
     background-attachment: fixed;
   }
 
-  [data-theme="glassmorphism"] select,
+  [data-theme="neumorphism"] select,
   [data-theme="minimalism"] select {
     color: var(--color-text-primary);
   }
 
-  [data-theme="glassmorphism"] option,
+  [data-theme="neumorphism"] option,
   [data-theme="minimalism"] option {
     background-color: #ffffff;
     color: #0f172a;
@@ -132,7 +132,7 @@
     @apply bg-bg-glass backdrop-blur-2xl border border-border-subtle shadow-glass;
   }
 
-  [data-theme="glassmorphism"] .glass {
+  [data-theme="neumorphism"] .glass {
     background: rgba(255, 255, 255, 0.62);
     backdrop-filter: blur(22px) saturate(180%);
     -webkit-backdrop-filter: blur(22px) saturate(180%);
@@ -142,7 +142,7 @@
       0 4px 20px rgba(15, 23, 42, 0.06);
   }
 
-  [data-theme="glassmorphism"] .glass-elevated {
+  [data-theme="neumorphism"] .glass-elevated {
     background: rgba(255, 255, 255, 0.68);
     backdrop-filter: blur(28px) saturate(190%);
     -webkit-backdrop-filter: blur(28px) saturate(190%);
@@ -152,7 +152,7 @@
       0 12px 36px rgba(15, 23, 42, 0.08);
   }
 
-  [data-theme="glassmorphism"] .glass-hover:hover {
+  [data-theme="neumorphism"] .glass-hover:hover {
     background: rgba(255, 255, 255, 0.86);
     border-color: rgba(99, 102, 241, 0.3);
     box-shadow:

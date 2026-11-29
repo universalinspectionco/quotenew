@@ -1395,15 +1395,15 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                         type="button"
                         onClick={() => void runAIAssist("fill-rates")}
                         disabled={Boolean(aiBusyAction)}
-                        className="glass-hover px-2.5 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1 text-text-secondary hover:text-primary border border-border-subtle disabled:opacity-50"
+                        className="glass-hover p-1.5 rounded-lg text-text-secondary hover:text-primary border border-border-subtle disabled:opacity-50"
                         title={user ? "Estimate missing SAR rates with Gemini AI" : "Sign in with Google to estimate rates with Gemini"}
+                        aria-label={user ? "Estimate missing SAR rates with Gemini AI" : "Sign in with Google to estimate rates with Gemini"}
                       >
                         {aiBusyAction === "fill-rates" ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
                         ) : (
                           <Sparkles className="w-3.5 h-3.5 text-primary" />
                         )}
-                        <span className="hidden md:inline">AI Estimate</span>
                       </button>
                     )}
                     <motion.button
@@ -1659,15 +1659,15 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                         type="button"
                         onClick={() => void runAIAssist("polish-notes")}
                         disabled={Boolean(aiBusyAction)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline disabled:opacity-50"
+                        className="p-1.5 rounded-lg text-primary hover:bg-primary/10 disabled:opacity-50"
                         title={user ? "Polish inspection notes with Gemini" : "Sign in with Google to polish notes with Gemini"}
+                        aria-label={user ? "Polish inspection notes with Gemini" : "Sign in with Google to polish notes with Gemini"}
                       >
                         {aiBusyAction === "polish-notes" ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
                         ) : (
                           <Sparkles className="w-3 h-3" />
                         )}
-                        AI Polish
                       </button>
                     </div>
                     <textarea
@@ -1730,15 +1730,15 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                           type="button"
                           onClick={() => void runAIAssist("polish-intro")}
                           disabled={Boolean(aiBusyAction)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline disabled:opacity-50"
+                          className="p-1.5 rounded-lg text-primary hover:bg-primary/10 disabled:opacity-50"
                           title={user ? "Draft tailored intro with Gemini" : "Sign in with Google to draft intro with Gemini"}
+                          aria-label={user ? "Draft tailored intro with Gemini" : "Sign in with Google to draft intro with Gemini"}
                         >
                           {aiBusyAction === "polish-intro" ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
                           ) : (
                             <Sparkles className="w-3 h-3" />
                           )}
-                          AI Draft
                         </button>
                       </div>
                       <textarea
@@ -1772,15 +1772,15 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                             type="button"
                             onClick={() => void runAIAssist("suggest-scope")}
                             disabled={Boolean(aiBusyAction)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline disabled:opacity-50"
+                            className="p-1.5 rounded-lg text-primary hover:bg-primary/10 disabled:opacity-50"
                             title={user ? "Tailor scope & provisions to quoted items with Gemini" : "Sign in with Google to tailor scope with Gemini"}
+                            aria-label={user ? "Tailor scope & provisions to quoted items with Gemini" : "Sign in with Google to tailor scope with Gemini"}
                           >
                             {aiBusyAction === "suggest-scope" ? (
                               <Loader2 className="w-3 h-3 animate-spin" />
                             ) : (
                               <Sparkles className="w-3 h-3" />
                             )}
-                            AI Tailor
                           </button>
                           <button
                             type="button"

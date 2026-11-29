@@ -235,10 +235,11 @@ export function AIQuoteStudio() {
               type="button"
               onClick={() => void signInWithGoogle()}
               disabled={signingIn}
-              className="px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 bg-primary text-white hover:bg-primary-hover"
+              className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover disabled:opacity-60"
+              title={signingIn ? 'Signing in...' : 'Sign in with Google to use Gemini'}
+              aria-label={signingIn ? 'Signing in' : 'Sign in with Google to use Gemini'}
             >
               <LogIn className="w-4 h-4" />
-              {signingIn ? 'Signing in...' : 'Sign in with Google'}
             </button>
           )}
         </div>
@@ -320,22 +321,18 @@ export function AIQuoteStudio() {
             </div>
 
             <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.95 }}
               onClick={() => void handleGenerate()}
               disabled={!prompt.trim() || isGenerating}
-              className="w-full py-3 rounded-xl font-medium flex items-center justify-center gap-2 bg-primary text-white hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed"
+              className="self-start p-2.5 rounded-xl bg-primary text-white hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed"
+              title={user ? 'Generate quotation with Gemini' : 'Sign in with Google and generate with Gemini'}
+              aria-label={user ? 'Generate quotation with Gemini' : 'Sign in with Google and generate with Gemini'}
             >
               {isGenerating ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  Generating with Gemini Auto...
-                </>
+                <Loader2 className="w-5 h-5 animate-spin" />
               ) : (
-                <>
-                  <Sparkles className="w-5 h-5" />
-                  {user ? 'Generate with Gemini' : 'Sign in with Google & Generate'}
-                </>
+                <Sparkles className="w-5 h-5" />
               )}
             </motion.button>
 
@@ -357,13 +354,14 @@ export function AIQuoteStudio() {
                 </div>
                 <p className="text-xs text-text-muted mb-3">{aiQuoteResponse.notes}</p>
                 <motion.button
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.98 }}
+                  whileHover={{ scale: 1.05 }}
+                  whileTap={{ scale: 0.95 }}
                   onClick={applyAIResponse}
-                  className="w-full py-2 rounded-lg font-medium bg-primary text-white hover:bg-primary-hover flex items-center justify-center gap-2"
+                  className="p-2 rounded-lg bg-primary text-white hover:bg-primary-hover"
+                  title="Open generated quotation as a draft in Quote Editor"
+                  aria-label="Open generated quotation as a draft in Quote Editor"
                 >
                   <Plus className="w-4 h-4" />
-                  Open as Draft in Quote Editor
                 </motion.button>
               </motion.div>
             )}

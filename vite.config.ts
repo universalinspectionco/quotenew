@@ -16,6 +16,9 @@ export default defineConfig({
     port: 3000,
     strictPort: true,
     allowedHosts: true,
+    watch: {
+      ignored: ['**/Templates/**', '**/*.pdf', '**/dist/**'],
+    },
   },
   build: {
     outDir: 'dist',

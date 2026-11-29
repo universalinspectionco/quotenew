@@ -11,9 +11,6 @@ import {
   Palette,
   Keyboard,
   Settings,
-  Minimize,
-  Maximize,
-  X,
   FileText,
   Database,
   LogIn,
@@ -35,8 +32,6 @@ export function Header() {
   const themePickerRef = useRef<HTMLDivElement>(null)
   const userMenuRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLDivElement>(null)
-
-  const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI)
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -102,22 +97,9 @@ export function Header() {
 
   const activeThemeMeta = themes.find((t) => t.id === theme) || themes[0]
 
-  const handleMinimize = () => {
-    window.electronAPI?.minimize()
-  }
-
-  const handleMaximize = () => {
-    window.electronAPI?.maximize()
-  }
-
-  const handleClose = () => {
-    window.electronAPI?.close()
-  }
-
   return (
     <header
       className="glass-elevated h-16 flex items-center justify-between px-4 md:px-6 border-b border-border-subtle relative z-30"
-      style={isElectron ? { paddingRight: 140 } : undefined}
     >
       <div className="flex items-center gap-4 flex-1 max-w-xl">
         <motion.button
@@ -387,38 +369,6 @@ export function Header() {
           </AnimatePresence>
         </div>
 
-        {/* Electron Desktop Window Controls */}
-        {isElectron && (
-          <div className="flex items-center gap-1 ml-1">
-            <motion.button
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.95 }}
-              onClick={handleMinimize}
-              className="glass-hover p-1.5 rounded-lg focus-ring text-text-secondary hover:text-text-primary"
-              aria-label="Minimize"
-            >
-              <Minimize className="w-4 h-4" />
-            </motion.button>
-            <motion.button
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.95 }}
-              onClick={handleMaximize}
-              className="glass-hover p-1.5 rounded-lg focus-ring text-text-secondary hover:text-text-primary"
-              aria-label="Maximize"
-            >
-              <Maximize className="w-4 h-4" />
-            </motion.button>
-            <motion.button
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.95 }}
-              onClick={handleClose}
-              className="glass-hover p-1.5 rounded-lg focus-ring text-text-secondary hover:text-error"
-              aria-label="Close"
-            >
-              <X className="w-4 h-4" />
-            </motion.button>
-          </div>
-        )}
       </div>
     </header>
   )

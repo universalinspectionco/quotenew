@@ -63,6 +63,8 @@ interface ElectronApi {
   showMessageBox: (options: any) => Promise<any>
   openExternal: (url: string) => Promise<void>
   openPath: (path: string) => Promise<void>
+  getPathForFile: (file: File) => string
+  approvePath: (path: string) => Promise<boolean>
   readFile: (path: string) => Promise<string | null>
   readFileBase64: (path: string) => Promise<string | null>
   writeFile: (path: string, content: string) => Promise<boolean>

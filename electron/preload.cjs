@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 contextBridge.exposeInMainWorld('electronAPI', {
   getVersion: () => ipcRenderer.invoke('app:getVersion'),
@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   openPath: (path) => ipcRenderer.invoke('shell:openPath', path),
 
+  getPathForFile: (file) => (webUtils && file ? webUtils.getPathForFile(file) : ''),
+  approvePath: (path) => ipcRenderer.invoke('fs:approvePath', path),
   readFile: (path) => ipcRenderer.invoke('fs:readFile', path),
   readFileBase64: (path) => ipcRenderer.invoke('fs:readFileBase64', path),
   writeFile: (path, content) => ipcRenderer.invoke('fs:writeFile', path, content),

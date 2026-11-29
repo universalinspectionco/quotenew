@@ -12,15 +12,30 @@ const ALLOWED_BASE_DIRS = [
   app.getAppPath(),
 ].filter(Boolean)
 
-// Security: Helper to validate path is within allowed directories
+// Paths explicitly chosen by the user in a dialog or drag/drop are trusted for this session.
+const approvedPaths = new Set()
+
+function pathKey(targetPath) {
+  const resolved = resolve(normalize(String(targetPath)))
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function approvePaths(paths) {
+  for (const path of paths) {
+    if (typeof path === 'string' && path) approvedPaths.add(pathKey(path))
+  }
+}
+
+// Security: Helper to validate path is within allowed directories or was user-selected.
 function isPathAllowed(targetPath) {
   try {
-    const normalized = normalize(targetPath)
-    const resolved = resolve(normalized)
+    const key = pathKey(targetPath)
+    if (approvedPaths.has(key)) return true
     // Check if path is within any allowed base directory
     return ALLOWED_BASE_DIRS.some(base => {
       const baseResolved = resolve(normalize(base))
-      return resolved.startsWith(baseResolved + sep) || resolved === baseResolved
+      const baseKey = process.platform === 'win32' ? baseResolved.toLowerCase() : baseResolved
+      return key.startsWith(baseKey + sep) || key === baseKey
     })
   } catch {
     return false
@@ -276,7 +291,12 @@ ipcMain.handle('app:close', () => mainWindow?.close())
 ipcMain.handle('dialog:showOpen', async (_, options) => {
   const safeOptions = validateDialogOptions(options)
   const result = await dialog.showOpenDialog(mainWindow, safeOptions)
+  if (!result.canceled) approvePaths(result.filePaths || [])
   return result
+})
+ipcMain.handle('fs:approvePath', async (_, path) => {
+  approvePaths([path])
+  return true
 })
 ipcMain.handle('dialog:showOpenFolder', async (_, options = {}) => {
   const safeOptions = validateDialogOptions(options)
@@ -285,11 +305,13 @@ ipcMain.handle('dialog:showOpenFolder', async (_, options = {}) => {
     title: 'Choose a folder',
     ...safeOptions,
   })
+  if (!result.canceled) approvePaths(result.filePaths || [])
   return result
 })
 ipcMain.handle('dialog:showSave', async (_, options) => {
   const safeOptions = validateDialogOptions(options)
   const result = await dialog.showSaveDialog(mainWindow, safeOptions)
+  if (!result.canceled && result.filePath) approvePaths([result.filePath])
   return result
 })
 ipcMain.handle('dialog:showMessage', async (_, options) => {

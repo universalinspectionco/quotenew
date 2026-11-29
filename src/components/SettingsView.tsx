@@ -384,23 +384,6 @@ function CompanySettingsForm({ settings, onChange }: { settings: any; onChange: 
   )
 }
 
-const DOCUMENT_FORMATS = [
-  {
-    id: 'uic-official',
-    title: 'UIC Official Dual Format (Auto Standard / Valve)',
-    badge: 'Recommended',
-    description:
-      'Uses the official navy UIC banner & footer for Standard Inspection quotes and the white UIC letterhead & Jubail footer for Valve Hydro Test quotes.',
-  },
-  {
-    id: 'valve-test',
-    title: 'UIC White Letterhead & Hydro Test Header',
-    badge: '95161-Mia Arabia Ref',
-    description:
-      'Applies the official white UIC letterhead banner (CR No. 2055011643, UKAS ISO) and Jubail footer across all exported quotations.',
-  },
-] as const
-
 const WATERMARK_POSITIONS: Array<{ value: WatermarkPosition; label: string }> = [
   { value: 'center', label: 'Center' },
   { value: 'top-left', label: 'Top Left' },
@@ -507,6 +490,99 @@ function ImageUploadCard({
   )
 }
 
+type SavedAsset = { id: string; name: string; dataUrl: string }
+
+function AssetLibrary({
+  title,
+  assets,
+  activeId,
+  onAdd,
+  onSelect,
+  onDelete,
+}: {
+  title: string
+  assets: SavedAsset[]
+  activeId?: string
+  onAdd: (name: string, dataUrl: string) => void
+  onSelect: (asset: SavedAsset) => void
+  onDelete: (asset: SavedAsset) => void
+}) {
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  const handleFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    const dataUrl = await readImageAsDataUrl(file)
+    if (dataUrl) onAdd(file.name.replace(/\.[^.]+$/, ''), dataUrl)
+  }
+
+  return (
+    <div className="p-4 rounded-xl border border-border-subtle bg-bg-secondary/40 space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <p className="text-sm font-semibold text-text-primary">{title}</p>
+          <p className="text-xs text-text-muted">Saved locally · click one to use it in exports</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          className="glass-hover px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 border border-border-subtle shrink-0"
+        >
+          <Upload className="w-3.5 h-3.5" />
+          Add New
+        </button>
+        <input
+          ref={inputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/svg+xml"
+          onChange={(e) => void handleFile(e)}
+          className="hidden"
+        />
+      </div>
+      {assets.length === 0 ? (
+        <p className="text-xs text-text-muted">No saved {title.toLowerCase()} yet.</p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {assets.map((asset) => (
+            <div
+              key={asset.id}
+              className={`relative w-32 rounded-lg border overflow-hidden ${
+                activeId === asset.id ? 'border-primary ring-1 ring-primary' : 'border-border-subtle'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => onSelect(asset)}
+                className="w-full block text-left"
+                title={`Use ${asset.name}`}
+                aria-label={`Use ${asset.name}`}
+              >
+                <img src={asset.dataUrl} alt={asset.name} className="w-full h-14 object-contain bg-white/90" />
+                <span className="block px-2 py-1 text-[11px] truncate text-text-secondary">{asset.name}</span>
+              </button>
+              {activeId === asset.id && (
+                <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-primary text-white flex items-center justify-center">
+                  <Check className="w-2.5 h-2.5" />
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => onDelete(asset)}
+                className="absolute bottom-1 right-1 p-1 rounded-md bg-bg-secondary/90 text-text-muted hover:text-error"
+                title={`Delete ${asset.name}`}
+                aria-label={`Delete ${asset.name}`}
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function LetterheadSettingsForm({
   settings,
   company,
@@ -519,7 +595,9 @@ function LetterheadSettingsForm({
   addToast: (toast: any) => void
 }) {
   const update = (field: string, value: any) => onChange({ letterhead: { ...settings, [field]: value } })
-  const activeFormat = settings.documentFormat === 'valve-test' ? 'valve-test' : 'uic-official'
+  const patch = (partial: Record<string, any>) => onChange({ letterhead: { ...settings, ...partial } })
+  const headers: SavedAsset[] = Array.isArray(settings.savedHeaders) ? settings.savedHeaders : []
+  const footers: SavedAsset[] = Array.isArray(settings.savedFooters) ? settings.savedFooters : []
 
   const showHeader = settings.showHeaderImage !== false && settings.showLogo !== false
   const showFooter = settings.showFooterImage !== false && settings.showLogo !== false
@@ -544,85 +622,163 @@ function LetterheadSettingsForm({
     addToast({ type: 'success', title: `${label} Saved`, message: 'Stored locally for PDF, Excel, and print previews' })
   }
 
+  const saveAsset = (kind: 'header' | 'footer', name: string, dataUrl: string) => {
+    const id = `lh-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    const asset = { id, name, dataUrl }
+    if (kind === 'header') {
+      patch({ savedHeaders: [...headers, asset], headerImage: dataUrl, activeHeaderId: id })
+    } else {
+      patch({ savedFooters: [...footers, asset], footerImage: dataUrl, activeFooterId: id })
+    }
+    addToast({ type: 'success', title: `${kind === 'header' ? 'Header' : 'Footer'} Saved`, message: `${name} added to your library` })
+  }
+
+  const selectAsset = (kind: 'header' | 'footer', asset: SavedAsset) => {
+    if (kind === 'header') {
+      patch({ headerImage: asset.dataUrl, activeHeaderId: asset.id })
+    } else {
+      patch({ footerImage: asset.dataUrl, activeFooterId: asset.id })
+    }
+  }
+
+  const deleteAsset = (kind: 'header' | 'footer', asset: SavedAsset) => {
+    if (kind === 'header') {
+      patch({
+        savedHeaders: headers.filter((item) => item.id !== asset.id),
+        ...(settings.activeHeaderId === asset.id ? { headerImage: undefined, activeHeaderId: undefined } : {}),
+      })
+    } else {
+      patch({
+        savedFooters: footers.filter((item) => item.id !== asset.id),
+        ...(settings.activeFooterId === asset.id ? { footerImage: undefined, activeFooterId: undefined } : {}),
+      })
+    }
+  }
+
+  const keepDefaults = () => {
+    onChange({
+      letterhead: {
+        ...settings,
+        headerImage: undefined,
+        footerImage: undefined,
+        watermarkImage: undefined,
+        showHeaderImage: true,
+        showFooterImage: true,
+        showWatermark: true,
+        watermarkOpacity: 0.1,
+        watermarkScale: 1,
+        watermarkPosition: 'center',
+        activeHeaderId: undefined,
+        activeFooterId: undefined,
+      },
+    })
+    addToast({ type: 'success', title: 'Defaults Restored', message: 'UIC header, footer and watermark are active again' })
+  }
+
   return (
     <div className="space-y-6">
       <div className="glass-elevated p-6 rounded-2xl border border-border-subtle">
-        <h3 className="text-lg font-semibold mb-2 flex items-center gap-2">
-          <FileText className="w-5 h-5" />
-          Export Document Header &amp; Footer Format
-        </h3>
-        <p className="text-sm text-text-muted mb-5">
-          Choose the default layout for exported PDF and Excel quotations. Upload custom Header, Footer, or Watermark images below to override the official UIC artwork.
-        </p>
+        <div className="flex items-start justify-between gap-4 flex-wrap mb-5">
+          <div>
+            <h3 className="text-lg font-semibold mb-2 flex items-center gap-2">
+              <FileText className="w-5 h-5" />
+              Header, Footer &amp; Watermarks
+            </h3>
+            <p className="text-sm text-text-muted">
+              Select export format. "White" = clean header/footer with white table background. "Blue" = coordinated navy header/footer with blue table styling.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={keepDefaults}
+            className="glass-hover px-4 py-2 rounded-xl font-medium flex items-center gap-2 text-sm border border-border-subtle"
+          >
+            <RotateCcw className="w-4 h-4" />
+            Keep Defaults
+          </button>
+        </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-6">
-          {DOCUMENT_FORMATS.map((fmt) => {
-            const selected = activeFormat === fmt.id
-            return (
-              <motion.button
-                key={fmt.id}
-                type="button"
-                whileHover={{ scale: 1.01 }}
-                whileTap={{ scale: 0.99 }}
-                onClick={() => update('documentFormat', fmt.id)}
-                className={`relative text-left p-4 rounded-xl border-2 transition-all ${
-                  selected
-                    ? 'border-primary bg-primary/10 shadow-glow'
-                    : 'border-border-subtle glass-hover'
-                }`}
-                aria-pressed={selected}
-              >
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-primary/15 text-primary">
-                    {fmt.badge}
-                  </span>
-                  {selected && (
-                    <span className="w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center shrink-0">
-                      <Check className="w-3 h-3" />
-                    </span>
-                  )}
-                </div>
-                <p className="font-semibold text-sm text-text-primary">{fmt.title}</p>
-                <p className="text-xs text-text-muted mt-1 leading-relaxed">{fmt.description}</p>
-              </motion.button>
-            )
-          })}
+        <div className="mb-6">
+          <label className="block text-sm font-medium text-text-primary mb-2">Export Format</label>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => patch({ exportFormat: 'white' })}
+              className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${
+                settings.exportFormat === 'white'
+                  ? 'bg-primary text-white border border-primary'
+                  : 'bg-bg-secondary/50 text-text-secondary border border-border-subtle hover:bg-bg-secondary'
+              }`}
+            >
+              White Format
+            </button>
+            <button
+              type="button"
+              onClick={() => patch({ exportFormat: 'blue' })}
+              className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${
+                settings.exportFormat === 'blue'
+                  ? 'bg-primary text-white border border-primary'
+                  : 'bg-bg-secondary/50 text-text-secondary border border-border-subtle hover:bg-bg-secondary'
+              }`}
+            >
+              Blue Format
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
           <ImageUploadCard
-            label="Header Image"
-            hint="PNG, JPG, or SVG top letterhead"
+            label="Header"
+            hint="Top letterhead image"
             value={settings.headerImage}
             enabled={showHeader}
             onToggleEnabled={(checked) => update('showHeaderImage', checked)}
-            onUpload={(dataUrl) => handleImageUploaded('headerImage', 'Header Image', dataUrl)}
-            onClear={() => update('headerImage', undefined)}
-            aspectLabel="Using official UIC header"
+            onUpload={(dataUrl) => handleImageUploaded('headerImage', 'Header', dataUrl)}
+            onClear={() => { update('headerImage', undefined); update('activeHeaderId', undefined) }}
+            aspectLabel="Using default UIC letterhead"
           />
           <ImageUploadCard
-            label="Footer Image"
-            hint="PNG, JPG, or SVG bottom footer"
+            label="Footer"
+            hint="Bottom contact / address image"
             value={settings.footerImage}
             enabled={showFooter}
             onToggleEnabled={(checked) => update('showFooterImage', checked)}
-            onUpload={(dataUrl) => handleImageUploaded('footerImage', 'Footer Image', dataUrl)}
-            onClear={() => update('footerImage', undefined)}
-            aspectLabel="Using official UIC footer"
+            onUpload={(dataUrl) => handleImageUploaded('footerImage', 'Footer', dataUrl)}
+            onClear={() => { update('footerImage', undefined); update('activeFooterId', undefined) }}
+            aspectLabel="Using default UIC contact bar"
           />
           <ImageUploadCard
-            label="Watermark Image"
+            label="Watermark"
             hint="Faint background stamp on pages"
             value={settings.watermarkImage}
             enabled={showWatermark}
             onToggleEnabled={(checked) => update('showWatermark', checked)}
-            onUpload={(dataUrl) => handleImageUploaded('watermarkImage', 'Watermark Image', dataUrl)}
+            onUpload={(dataUrl) => handleImageUploaded('watermarkImage', 'Watermark', dataUrl)}
             onClear={() => update('watermarkImage', undefined)}
             aspectLabel="Using UIC emblem watermark"
           />
         </div>
 
-        <div className="p-4 rounded-xl border border-border-subtle bg-bg-secondary/40 grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+        <div className="space-y-4">
+          <AssetLibrary
+            title="Saved Headers"
+            assets={headers}
+            activeId={settings.activeHeaderId}
+            onAdd={(name, dataUrl) => saveAsset('header', name, dataUrl)}
+            onSelect={(asset) => selectAsset('header', asset)}
+            onDelete={(asset) => deleteAsset('header', asset)}
+          />
+          <AssetLibrary
+            title="Saved Footers"
+            assets={footers}
+            activeId={settings.activeFooterId}
+            onAdd={(name, dataUrl) => saveAsset('footer', name, dataUrl)}
+            onSelect={(asset) => selectAsset('footer', asset)}
+            onDelete={(asset) => deleteAsset('footer', asset)}
+          />
+        </div>
+
+        <div className="p-4 rounded-xl border border-border-subtle bg-bg-secondary/40 grid grid-cols-1 md:grid-cols-3 gap-4 mt-6">
           <div>
             <div className="flex items-center justify-between text-sm font-medium text-text-secondary mb-2">
               <span>Watermark Opacity</span>
@@ -667,58 +823,38 @@ function LetterheadSettingsForm({
           </div>
         </div>
 
-        {/* Live Document Preview */}
-        <div className="rounded-xl border border-border-default bg-white text-slate-900 p-4 space-y-3 shadow-sm">
+        <div className="rounded-xl border border-border-default bg-white text-slate-900 p-4 space-y-3 shadow-sm mt-6">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
               <Layers className="w-3.5 h-3.5" />
               Live Export Preview (Header · Watermark · Footer)
             </span>
-            <span className="text-xs font-medium text-indigo-700">
-              {settings.headerImage || settings.footerImage ? 'Custom Images Active' : DOCUMENT_FORMATS.find((f) => f.id === activeFormat)?.title}
+            <span className="text-xs font-medium text-slate-600">
+              {settings.headerImage || settings.footerImage ? 'Custom Images Active' : 'Default UIC Letterhead'}
             </span>
           </div>
-
           <div className="relative rounded-lg border border-slate-200 overflow-hidden bg-white p-3 space-y-3">
             {showWatermark && (
               <div className={`pointer-events-none absolute inset-0 flex ${wmPosClass} overflow-hidden`}>
                 <img
-                  src={settings.watermarkImage || './assets/aistudio/letter_head_UIC_bec4c0c3.png'}
+                  src={settings.watermarkImage || './assets/uic-watermark.png'}
                   alt=""
                   className="max-w-[55%] max-h-[55%] object-contain select-none"
                   style={{ opacity: wmOpacity, transform: `scale(${wmScale})` }}
                 />
               </div>
             )}
-
             <div className="relative z-10 space-y-2.5">
               {showHeader && (
-                settings.headerImage ? (
-                  <img src={settings.headerImage} alt="Custom Header" className="w-full max-h-20 object-contain" />
-                ) : activeFormat === 'uic-official' ? (
-                  <div className="rounded bg-[#1D3B8B] text-white px-4 py-2 flex items-center justify-between text-xs">
-                    <span className="font-bold tracking-wide text-sm">{company?.name || 'UNIVERSAL INSPECTION CO. LTD.'}</span>
-                    <span className="opacity-90">CR No. {company?.vatNumber || '2055011643'} · UKAS ISO</span>
-                  </div>
-                ) : (
-                  <img
-                    src="./assets/aistudio/letter_head_UIC_bec4c0c3.png"
-                    alt="Official UIC Letterhead"
-                    className="w-full max-h-20 object-contain"
-                  />
-                )
+                <img
+                  src={settings.headerImage || './assets/uic-footer.png'}
+                  alt="Letterhead header"
+                  className="w-full max-h-20 object-contain"
+                />
               )}
-
-              <div
-                className={
-                  activeFormat === 'uic-official'
-                    ? 'bg-[#1D3B8B] text-white text-center font-bold text-xs py-1 rounded-sm'
-                    : 'bg-[#D1D5DB] border-y border-slate-700 text-slate-900 text-center font-bold text-xs py-1'
-                }
-              >
-                {activeFormat === 'uic-official' ? 'QUOTATION FOR INSPECTION SERVICES' : 'QUOTATION FOR THE HYDRO TEST SERVICES'}
+              <div className="bg-[#D9D9D9] border-y border-slate-700 text-slate-900 text-center font-bold text-xs py-1">
+                QUOTATION FOR INSPECTION SERVICES
               </div>
-
               <div className="border border-slate-300 rounded text-[11px] overflow-hidden bg-white/80">
                 <div className="grid grid-cols-5 bg-slate-100 font-semibold border-b border-slate-300 px-2 py-1 text-slate-700">
                   <span>S No</span>
@@ -728,28 +864,17 @@ function LetterheadSettingsForm({
                 </div>
                 <div className="grid grid-cols-5 px-2 py-1.5 text-slate-800">
                   <span>1</span>
-                  <span className="col-span-2">Pressure Gauge / Valve Inspection</span>
+                  <span className="col-span-2">Pressure Gauge</span>
                   <span className="text-center">02</span>
                   <span className="text-right font-mono">1,500.00</span>
                 </div>
               </div>
-
               {showFooter && (
-                settings.footerImage ? (
-                  <img src={settings.footerImage} alt="Custom Footer" className="w-full max-h-14 object-contain" />
-                ) : activeFormat === 'uic-official' ? (
-                  <div className="rounded bg-[#1D3B8B] text-white px-3 py-1.5 flex items-center justify-between text-[11px]">
-                    <span>P.O. Box No. 2072, Jubail 31951, K.S.A.</span>
-                    <span>Page 1 of 1</span>
-                    <span>{company?.website || 'www.ui.com.sa'}</span>
-                  </div>
-                ) : (
-                  <img
-                    src="./assets/aistudio/letter_foot_UIC_8f7778cc.png"
-                    alt="Official UIC Footer"
-                    className="w-full max-h-14 object-contain"
-                  />
-                )
+                <img
+                  src={settings.footerImage || './assets/uic-header.png'}
+                  alt="Letterhead footer"
+                  className="w-full max-h-14 object-contain"
+                />
               )}
             </div>
           </div>
@@ -861,7 +986,7 @@ function BrandingSettingsForm({
   onUpdatePreferences: (prefs: any) => void
   themes: any[]
   currentTheme: string
-  setTheme: (t: 'glassmorphism' | 'maximalism' | 'minimalism') => void
+  setTheme: (t: 'neumorphism' | 'maximalism' | 'minimalism') => void
 }) {
   const update = (field: string, value: any) => onChange({ branding: { ...settings, [field]: value } })
 

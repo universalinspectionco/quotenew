@@ -157,6 +157,8 @@ export interface CompanySettings {
 }
 
 export type DocumentHeaderFooterFormat = 'uic-official' | 'valve-test'
+/** White: clean/light header/footer with white-bg table. Blue: navy header/footer with blue table styling. */
+export type ExportFormat = 'white' | 'blue'
 export type WatermarkPosition =
   | 'center'
   | 'top-left'
@@ -182,6 +184,18 @@ export interface LetterheadSettings {
   backgroundImage?: string
   backgroundOpacity: number
   documentFormat?: DocumentHeaderFooterFormat
+  /** Export format preset: "white" = clean header/footer with white table, "blue" = coordinated blue navy scheme. */
+  exportFormat?: ExportFormat
+  savedHeaders?: SavedLetterheadAsset[]
+  savedFooters?: SavedLetterheadAsset[]
+  activeHeaderId?: string
+  activeFooterId?: string
+}
+
+export interface SavedLetterheadAsset {
+  id: string
+  name: string
+  dataUrl: string
 }
 
 export interface SignatureSettings {
@@ -195,7 +209,7 @@ export interface BrandingSettings {
   primaryColor: string
   secondaryColor: string
   fontFamily: string
-  theme: 'glassmorphism' | 'maximalism' | 'minimalism'
+  theme: 'neumorphism' | 'maximalism' | 'minimalism'
   accentColor: string
   borderRadius: 'sm' | 'md' | 'lg' | 'xl' | 'full'
   animationsEnabled: boolean

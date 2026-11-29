@@ -42,6 +42,7 @@ const defaultSettings: Settings = {
     watermarkPosition: 'center',
     backgroundOpacity: 0.05,
     documentFormat: 'uic-official',
+    exportFormat: 'white',
   },
   signature: {
     name: 'Authorized Signatory',
@@ -52,7 +53,7 @@ const defaultSettings: Settings = {
     primaryColor: '#4f46e5',
     secondaryColor: '#0284c7',
     fontFamily: 'Plus Jakarta Sans',
-    theme: 'glassmorphism',
+    theme: 'neumorphism',
     accentColor: '#e11d48',
     borderRadius: 'lg',
     animationsEnabled: true,
@@ -88,7 +89,7 @@ const defaultCompanies: Company[] = [
 ]
 
 const defaultPreferences: UserPreferences = {
-  theme: 'glassmorphism',
+  theme: 'neumorphism',
   language: 'en',
   rtlEnabled: false,
   sidebarCollapsed: false,
@@ -224,9 +225,10 @@ function mergeSettings(base: Settings, partial?: Partial<Settings>): Settings {
   const rawLetterhead = section(partial.letterhead, base.letterhead)
   const docFormat =
     rawLetterhead.documentFormat === 'valve-test' ? 'valve-test' : 'uic-official'
+  const exportFormat = rawLetterhead.exportFormat === 'blue' ? 'blue' : 'white'
   return {
     company: cleanLegacyCompany(section(partial.company, base.company)),
-    letterhead: { ...rawLetterhead, documentFormat: docFormat },
+    letterhead: { ...rawLetterhead, documentFormat: docFormat, exportFormat },
     signature: section(partial.signature, base.signature),
     branding: section(partial.branding, base.branding),
     numbering: section(partial.numbering, base.numbering),
@@ -325,8 +327,8 @@ function normalizePersistedState(persisted: unknown): Record<string, unknown> {
     typeof source.preferences === 'object' && source.preferences !== null
       ? ({ ...(source.preferences as Record<string, unknown>) } as Record<string, unknown>)
       : undefined
-  if (rawPrefs && (rawPrefs.theme === 'neumorphism' || rawPrefs.theme === 'glass' || rawPrefs.theme === 'arctic')) {
-    rawPrefs.theme = 'glassmorphism'
+  if (rawPrefs && !['neumorphism', 'maximalism', 'minimalism'].includes(String(rawPrefs.theme))) {
+    rawPrefs.theme = 'neumorphism'
   }
 
   return {
@@ -335,6 +337,79 @@ function normalizePersistedState(persisted: unknown): Record<string, unknown> {
     priceBook,
     companies,
     activeCompanyId,
+  }
+}
+
+/** Mirrors quotation line items into the matching company's price book (deduped). */
+function syncQuoteItemsToPriceBook(
+  quote: Quotation,
+  priceBook: PriceBookItem[],
+  companies: Company[],
+  activeCompanyId: string,
+): { priceBook: PriceBookItem[]; companies: Company[]; activeCompanyId: string } {
+  const name = (quote.client?.company || quote.client?.name || '').trim()
+  let company = companies.find((item) => item.name.toLowerCase() === name.toLowerCase())
+  let nextCompanies = companies
+  let nextActiveCompanyId = activeCompanyId
+
+  if (!company && name) {
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+    company = {
+      id: `company-${slug || generateId()}`,
+      name,
+      currency: DEFAULT_CURRENCY,
+      taxRate: DEFAULT_TAX_RATE,
+    }
+    nextCompanies = [...companies, company]
+    nextActiveCompanyId = company.id
+  }
+
+  const companyId = company?.id || activeCompanyId || DEFAULT_COMPANY_ID
+  const existingKeys = new Set(priceBook.map((item) => [
+    item.companyId,
+    item.description.trim().toLowerCase(),
+    item.unit.trim().toLowerCase(),
+    Math.round(item.rate * 100),
+    item.serviceRef || '',
+  ].join('|')))
+
+  const additions: PriceBookItem[] = []
+  for (const item of quote.items || []) {
+    const description = (item.description || '').trim()
+    if (!description) continue
+    const reference = [
+      item.sizeInch ? `Size ${item.sizeInch}` : '',
+      item.classRating ? `Class ${item.classRating}` : '',
+      item.serialNo ? `S/N ${item.serialNo}` : '',
+      item.remarks || '',
+    ].filter(Boolean).join(' | ')
+    const key = [
+      companyId,
+      description.toLowerCase(),
+      (item.unit || 'PCS').toLowerCase(),
+      Math.round((item.rate || 0) * 100),
+      reference,
+    ].join('|')
+    if (existingKeys.has(key)) continue
+    existingKeys.add(key)
+    const now = new Date().toISOString()
+    additions.push(normalizePriceBookItem({
+      companyId,
+      description,
+      category: quote.svc || 'Services',
+      unit: item.unit || 'PCS',
+      rate: item.rate || 0,
+      taxRate: Number.isFinite(quote.vat) && quote.vat > 0 ? quote.vat : DEFAULT_TAX_RATE,
+      serviceRef: reference || undefined,
+      createdAt: now,
+      updatedAt: now,
+    }, companyId))
+  }
+
+  return {
+    priceBook: additions.length > 0 ? [...additions, ...priceBook] : priceBook,
+    companies: nextCompanies,
+    activeCompanyId: nextActiveCompanyId,
   }
 }
 
@@ -359,18 +434,32 @@ export const useStore = create<StoreState>()(
       setSelectedQuote: (id) => set({ selectedQuoteId: id }),
 
       addQuotation: (quote) =>
-        set((state) => ({
-          quotations: [quote, ...state.quotations],
-          settings: {
-            ...state.settings,
-            numbering: { ...state.settings.numbering, currentNumber: state.settings.numbering.currentNumber + 1 },
-          },
-        })),
+        set((state) => {
+          const synced = syncQuoteItemsToPriceBook(
+            quote,
+            state.priceBook,
+            state.companies,
+            state.activeCompanyId,
+          )
+          return {
+            quotations: [quote, ...state.quotations],
+            settings: {
+              ...state.settings,
+              numbering: { ...state.settings.numbering, currentNumber: state.settings.numbering.currentNumber + 1 },
+            },
+            ...synced,
+          }
+        }),
 
       updateQuotation: (id, data) =>
-        set((state) => ({
-          quotations: state.quotations.map((q) => (q.id === id ? { ...q, ...data, updatedAt: new Date().toISOString() } : q)),
-        })),
+        set((state) => {
+          const quotations = state.quotations.map((q) =>
+            q.id === id ? { ...q, ...data, updatedAt: new Date().toISOString() } : q,
+          )
+          const updated = quotations.find((q) => q.id === id)
+          if (!updated) return { quotations }
+          return { quotations, ...syncQuoteItemsToPriceBook(updated, state.priceBook, state.companies, state.activeCompanyId) }
+        }),
 
       deleteQuotation: (id) =>
         set((state) => ({
@@ -395,7 +484,21 @@ export const useStore = create<StoreState>()(
         }
       },
 
-      setQuotations: (quotes) => set({ quotations: quotes }),
+      setQuotations: (quotes) =>
+        set((state) => {
+          const existingIds = new Set(state.quotations.map((quote) => quote.id))
+          let priceBook = state.priceBook
+          let companies = state.companies
+          let activeCompanyId = state.activeCompanyId
+          for (const quote of quotes) {
+            if (existingIds.has(quote.id)) continue
+            const synced = syncQuoteItemsToPriceBook(quote, priceBook, companies, activeCompanyId)
+            priceBook = synced.priceBook
+            companies = synced.companies
+            activeCompanyId = synced.activeCompanyId
+          }
+          return { quotations: quotes, priceBook, companies, activeCompanyId }
+        }),
 
       addPriceBookItem: (item) =>
         set((state) => {
@@ -679,6 +782,10 @@ export const useStore = create<StoreState>()(
                 (normalized.settings as Settings | undefined)?.letterhead?.documentFormat === 'valve-test'
                   ? 'valve-test'
                   : 'uic-official',
+              exportFormat:
+                (normalized.settings as Settings | undefined)?.letterhead?.exportFormat === 'blue'
+                  ? 'blue'
+                  : 'white',
             },
             signature: {
               ...current.settings.signature,
@@ -689,7 +796,7 @@ export const useStore = create<StoreState>()(
               ...((normalized.settings as Settings | undefined)?.branding || {}),
               theme:
                 (normalized.settings as Settings | undefined)?.branding?.theme &&
-                ['glassmorphism', 'maximalism', 'minimalism'].includes(
+                ['neumorphism', 'maximalism', 'minimalism'].includes(
                   (normalized.settings as Settings).branding.theme,
                 )
                   ? (normalized.settings as Settings).branding.theme

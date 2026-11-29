@@ -26,21 +26,21 @@ export const DEFAULT_IMPORTANT_NOTES: string[] = [
 ]
 
 export const DEFAULT_SCOPE_OF_WORK: string[] = [
-  'Mobilization of test equipment and personnel to site',
-  'Hydrostatic testing of piping/valves per approved procedure',
-  'Documentation and certification of test results',
-  'Demobilization and site cleanup',
+  'Qualified Technicians, Required Equipment and Required Procedures.',
+  'The submitted Quotation Hydro Test Only, repairing Charges not included, in case the repairing Service if required, separate Quotation to be submitted for approval.',
+  'After completion of Valve Testing, the certificate to be issued for each valves on daily basis.',
+  'UIC will use Saudi Aramco Approved Preservation Lubricant, if any special or vendor recommended Lubricant is required; it’s in Daeah Saudi Arabia Ltd, scope to provide required lubricant.',
 ]
 
 export const DEFAULT_CLIENT_PROVISIONS: string[] = [
-  'Provide safe access to test location',
-  'Supply test fluid (water) and power supply',
-  'Provide isolation valves and blinds as required',
-  'Designate site representative for coordination',
-  'Provide valid work permits and safety clearance',
-  'Ensure the equipment is cleaned and ready for testing',
-  'Provide lifting facilities where required',
-  'Provide calibrated pressure gauges for cross-checking',
+  'The Submitted Quotation is very reasonable & rates are nominal.',
+  'All valves to be delivered and collection to Jubail or Al-Hasa UIC Valve Test Shop.',
+  'Witness QC Inspector and RFI to Saudi Aramco if required.',
+  'QC Inspector & Safety Officer will be provided by Client.',
+  'Paint Touch-up if required.',
+  'Payment should be made after the receipt of the Original Invoice within 30 days.',
+  'Quotation Validity: 30days.',
+  'VAT 15% amount will be added to all invoices.',
 ]
 
 export const CONFIDENTIALITY_NOTE =

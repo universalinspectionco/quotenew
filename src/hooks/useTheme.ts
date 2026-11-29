@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
 
 export interface ThemeConfig {
-  id: 'glassmorphism' | 'maximalism' | 'minimalism'
+  id: 'neumorphism' | 'maximalism' | 'minimalism'
   label: string
   gradient: string
   cssVars: Record<string, string>
@@ -10,8 +10,8 @@ export interface ThemeConfig {
 
 export const themes: ThemeConfig[] = [
   {
-    id: 'glassmorphism',
-    label: 'iOS Glass',
+    id: 'neumorphism',
+    label: 'Neumorphism',
     gradient: 'linear-gradient(135deg, #dbeafe 0%, #e0e7ff 50%, #fce7f3 100%)',
     cssVars: {
       '--color-bg-primary': '#edf2fb',
@@ -101,12 +101,8 @@ interface ThemeState {
   applyTheme: (themeId: string, branding?: Partial<BrandingSettings>) => void
 }
 
-export const normalizedTheme = (value: string): ThemeConfig['id'] => {
-  if (value === 'neumorphism' || value === 'glass' || value === 'arctic') {
-    return 'glassmorphism'
-  }
-  return themes.some((theme) => theme.id === value) ? (value as ThemeConfig['id']) : 'glassmorphism'
-}
+export const normalizedTheme = (value: string): ThemeConfig['id'] =>
+  themes.some((theme) => theme.id === value) ? (value as ThemeConfig['id']) : 'neumorphism'
 
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/
 
@@ -150,7 +146,7 @@ const RADIUS_PRESETS: Record<string, { sm: string; md: string; lg: string; xl: s
 export const useTheme = create<ThemeState>()(
   persist(
     (set, get) => ({
-      theme: 'glassmorphism',
+      theme: 'neumorphism',
       themes,
       setTheme: (themeId) => {
         const next = normalizedTheme(themeId)

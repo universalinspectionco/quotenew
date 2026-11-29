@@ -138,6 +138,55 @@ export function DiagnosticsView() {
     addToast({ type: 'success', title: 'Diagnostics Complete', message: `Found ${newResults.flatMap(r => r.checks).filter(c => c.status === 'fail').length} issues` })
   }
 
+  const resetPwaCache = async () => {
+    let cleared = 0
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys()
+        await Promise.all(keys.map((key) => caches.delete(key)))
+        cleared += keys.length
+      }
+      if ('serviceWorker' in navigator) {
+        const registrations = await navigator.serviceWorker.getRegistrations()
+        await Promise.all(registrations.map((registration) => registration.unregister()))
+        cleared += registrations.length
+      }
+      addToast({ type: 'success', title: 'Cache Reset', message: `${cleared} cache/worker entries cleared` })
+    } catch (error) {
+      console.error('Cache reset failed:', error)
+      addToast({ type: 'error', title: 'Cache Reset Failed', message: 'Could not clear the cached data' })
+    }
+  }
+
+  const vacuumDatabase = () => {
+    try {
+      const staleKeys = Object.keys(window.localStorage).filter(
+        (key) => key.startsWith('quoteflow-cache-') || key.startsWith('debug-'),
+      )
+      staleKeys.forEach((key) => window.localStorage.removeItem(key))
+      addToast({
+        type: 'success',
+        title: 'Storage Optimized',
+        message: staleKeys.length ? `${staleKeys.length} stale entries removed` : 'No stale entries found',
+      })
+    } catch (error) {
+      console.error('Storage optimization failed:', error)
+      addToast({ type: 'error', title: 'Optimization Failed', message: 'Could not clean local storage' })
+    }
+  }
+
+  const showDebugConsole = () => {
+    console.groupCollapsed('[QuoteFlow Pro] Diagnostics snapshot')
+    console.log({
+      quotations: quotations.length,
+      priceBook: priceBook.length,
+      results: results.map((result) => ({ category: result.category, status: result.overallStatus })),
+      storageKeys: Object.keys(window.localStorage),
+    })
+    console.groupEnd()
+    addToast({ type: 'info', title: 'Debug Console', message: 'Snapshot written to the browser console' })
+  }
+
   const runCategoryChecks = async (categoryId: string) => {
     const { quotations, priceBook, settings } = useStore.getState()
     await new Promise(resolve => setTimeout(resolve, 500))
@@ -466,7 +515,7 @@ export function DiagnosticsView() {
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               className="glass-hover p-4 rounded-xl text-left"
-              onClick={() => alert('Service worker reset functionality to be implemented')}
+              onClick={() => void resetPwaCache()}
             >
               <div className="w-10 h-10 rounded-lg bg-secondary/20 text-secondary flex items-center justify-center mb-3">
                 <RotateCcw className="w-5 h-5" />
@@ -479,7 +528,7 @@ export function DiagnosticsView() {
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               className="glass-hover p-4 rounded-xl text-left"
-              onClick={() => alert('Database vacuum functionality to be implemented')}
+              onClick={vacuumDatabase}
             >
               <div className="w-10 h-10 rounded-lg bg-success/20 text-success flex items-center justify-center mb-3">
                 <Database className="w-5 h-5" />
@@ -492,7 +541,7 @@ export function DiagnosticsView() {
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               className="glass-hover p-4 rounded-xl text-left"
-              onClick={() => alert('Debug console functionality to be implemented')}
+              onClick={showDebugConsole}
             >
               <div className="w-10 h-10 rounded-lg bg-warning/20 text-warning flex items-center justify-center mb-3">
                 <Terminal className="w-5 h-5" />

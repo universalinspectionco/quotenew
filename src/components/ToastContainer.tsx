@@ -49,26 +49,24 @@ function ToastItem({ toast, onRemove }: { toast: ToastData; onRemove: (id: strin
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, x: 28, scale: 0.96 }}
       transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-      className={`pointer-events-auto w-full glass-elevated rounded-xl p-3.5 border shadow-elevated flex items-start gap-3 overflow-hidden ${colors[toast.type]}`}
+      className={`pointer-events-auto w-full glass-elevated rounded-full py-2 pl-3 pr-9 border shadow-sm flex items-center gap-2 overflow-hidden ${colors[toast.type]}`}
       role="alert"
       aria-live="polite"
     >
-      <div className="flex-shrink-0 mt-0.5">
-        <Icon className="w-5 h-5" />
+      <div className="flex-shrink-0">
+        <Icon className="w-4 h-4" />
       </div>
-      <div className="flex-1 min-w-0 pr-5">
-        <p className="font-semibold text-sm leading-tight">{toast.title}</p>
-        {toast.message && (
-          <p className="text-xs text-text-secondary mt-1 break-words leading-snug">{toast.message}</p>
-        )}
-      </div>
+      <p className="flex-1 min-w-0 truncate text-xs font-medium leading-none">
+        {toast.title}
+        {toast.message && <span className="text-text-muted font-normal"> · {toast.message}</span>}
+      </p>
       <button
         type="button"
         onClick={() => onRemove(toast.id)}
-        className="flex-shrink-0 p-1 rounded-lg hover:bg-white/10 transition-colors absolute right-2 top-2"
+        className="flex-shrink-0 p-1 rounded-full hover:bg-white/10 transition-colors absolute right-1.5 top-1/2 -translate-y-1/2"
         aria-label="Dismiss notification"
       >
-        <X className="w-4 h-4" />
+        <X className="w-3 h-3" />
       </button>
       <motion.div
         initial={{ width: '100%' }}
@@ -83,7 +81,7 @@ function ToastItem({ toast, onRemove }: { toast: ToastData; onRemove: (id: strin
 export function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
   return (
     <div
-      className="fixed top-4 right-4 z-50 flex w-[min(92vw,360px)] max-w-[360px] flex-col gap-2 pointer-events-none"
+      className="fixed top-4 right-4 z-50 flex w-[min(90vw,300px)] max-w-[300px] flex-col gap-1.5 pointer-events-none"
       aria-label="Notifications"
     >
       <AnimatePresence initial={false} mode="popLayout">
