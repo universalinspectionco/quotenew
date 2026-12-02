@@ -1,0 +1,8 @@
+{
+  "name": "QuoteFlow Pro — UIC Quotation Manager",
+  "description": "Professional Quotation & Price Book Management System by Universal Inspection Co. Ltd.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

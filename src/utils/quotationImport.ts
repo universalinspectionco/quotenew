@@ -1,3 +1,4 @@
+import * as XLSX from 'xlsx'
 import { parseNumeric } from '@/utils/pricebook'
 import { generateId } from '@/utils/formatters'
 import { defaultPdfHeading } from '@/utils/uicFormats'
@@ -67,6 +68,10 @@ export interface ParsedEquipmentPayload {
     date?: string
     location?: string
     project?: string
+    clientCode?: string
+    subtotal?: number
+    tax?: number
+    total?: number
     quoteType?: 'standard' | 'valve'
   }
   warnings: string[]
@@ -103,9 +108,22 @@ function textValue(value: unknown, fallback = ''): string {
 function isoDate(value: unknown, fallback: string): string {
   const text = textValue(value)
   if (!text) return fallback
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text
+  const dmyShort = text.match(/^(\d{1,2})[-\s/]([A-Za-z]{3,9})[-\s/](\d{2,4})$/)
+  if (dmyShort) {
+    const day = Number(dmyShort[1])
+    const monStr = dmyShort[2].slice(0, 3).toLowerCase()
+    const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+    const monIdx = months.indexOf(monStr)
+    if (monIdx >= 0) {
+      let yr = Number(dmyShort[3])
+      if (yr < 100) yr += 2000
+      return `${yr}-${String(monIdx + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+    }
+  }
   const parsed = new Date(text)
   if (Number.isNaN(parsed.getTime())) return fallback
-  return parsed.toISOString().slice(0, 10)
+  return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`
 }
 
 const VALID_STATUSES: Quotation['status'][] = ['draft', 'sent', 'approved', 'rejected', 'expired']
@@ -124,7 +142,7 @@ function asStatusTracking(value: unknown): Quotation['statusTracking'] {
 }
 
 const VENDOR_NAME_RE =
-  /(?:universal\s+inspection|الشركة\s+العالمية|\buic\b(?:\s+co)?|ui\.com\.sa|2055011643|367\s*0515|344\s*888[12])/i
+  /(?:universal\s+inspection|الشركة\s+العالمية|\buic\b(?!\s*[/\\_-])(?:\s+co)?|ui\.com\.sa|2055011643|367\s*0515|344\s*888[12])/i
 
 export function isVendorName(value: string): boolean {
   return VENDOR_NAME_RE.test(value.trim())
@@ -165,24 +183,134 @@ export function isGenericImportName(value: string): boolean {
   return GENERIC_NAME_RE.test(cleaned)
 }
 
+/** True when an extracted `Ref.` value contains a complete identifier (digits present, not just `UIC/L/`). */
+export function isCompleteQuoteRef(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed || !/\d/.test(trimmed)) return false
+  if (/^[-/_.]+$|[-/_]$/.test(trimmed)) return false
+  if (isVendorName(trimmed)) return false
+  return true
+}
+
+function cleanRemainderCompanyName(raw: string): string {
+  let name = raw
+    .replace(/_/g, ' ')
+    .replace(/^[\s\-–—:]+/, '')
+    .replace(/[\s\-–—_]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (/\.$/.test(name) && !/\b(?:co|ltd|inc|corp|est|gen|eng|cont|svc|llc|wll|fze|ksa|s\.a)\.?$/i.test(name)) {
+    name = name.replace(/\.+$/, '').trim()
+  }
+  name = name.replace(/\.{2,}$/, '.').trim()
+  return isVendorName(name) ? '' : name
+}
+
 /**
- * Turns `95161-Mia_Arabia_Valve_Test.pdf`, `88953-Powerline Solutions Gen.Cont.xlsx`,
+ * Strips any leading quote/reference prefix (`76076R-New Horizon`, `57547VI-Nesma`, `8378- Muroj`)
+ * that remained glued onto an inferred company name.
+ */
+export function stripLeadingQuotePrefix(companyName: string, quoteNumberHint?: string): string {
+  let cleaned = companyName.trim()
+  if (!cleaned) return ''
+  if (quoteNumberHint) {
+    const escaped = quoteNumberHint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const hintedRe = new RegExp(`^\\s*${escaped}(?:\\s*[-–—:_]+\\s*|\\s+)(.+)$`, 'i')
+    const m = cleaned.match(hintedRe)
+    if (m?.[1]) return cleanRemainderCompanyName(m[1]) || cleaned
+  }
+  const genericPrefix = cleaned.match(/^\s*(?:\d{3,}[A-Za-z0-9]*|UIC[-_/]?[A-Za-z]?(?:[-_/]?\d+)+[A-Za-z0-9]*)\s*[-–—:]+\s*(.+)$/i)
+  if (genericPrefix?.[1]) {
+    return cleanRemainderCompanyName(genericPrefix[1]) || cleaned
+  }
+  return cleaned
+}
+
+/**
+ * Parses leading alphanumeric quote numbers (`8378`, `57547VI`, `58336R`, `63546RIII`,
+ * `75691R1`, `76076R`, `UIC_L_8801`, etc.) and clean company names from `.pdf`/`.xlsx` filenames.
+ */
+export function parseQuoteAndClientFromFileName(fileName: string): { quoteNumber: string; clientName: string } {
+  let stem = fileName.replace(/\.[^.]+$/, '').replace(/^\uFEFF/, '')
+  // Strip trailing numeric copy suffix like " (9)" or " (1)" while keeping "(CQAZ)"
+  stem = stem.replace(/\s*\(\d+\)\s*$/, '').trim()
+
+  if (/^\d{3,}[A-Za-z0-9]*$/.test(stem) || /^UIC[-_/]?[A-Za-z]?(?:[-_/]?\d+)+[A-Za-z0-9]*$/i.test(stem)) {
+    return { quoteNumber: stem.replace(/\s+/g, ''), clientName: '' }
+  }
+
+  // 1) Explicit UIC prefix codes with separator or space
+  const uicSepMatch = stem.match(
+    /^\s*(UIC(?:[-_/ ]*[A-Za-z]{1,3})?(?:[-_/ ]*\d+){1,3}[A-Za-z0-9]*)(?:\s*[-–—:]+\s*|_+)(.+)$/i,
+  )
+  if (uicSepMatch) {
+    return {
+      quoteNumber: uicSepMatch[1].trim().replace(/\s+/g, '-'),
+      clientName: cleanRemainderCompanyName(uicSepMatch[2]),
+    }
+  }
+  const uicSpaceMatch = stem.match(
+    /^\s*(UIC(?:\s+[A-Za-z]{1,3})?(?:\s+\d+){1,3}[A-Za-z0-9]*)\s+(.+)$/i,
+  )
+  if (uicSpaceMatch) {
+    return {
+      quoteNumber: uicSpaceMatch[1].trim().replace(/\s+/g, '-'),
+      clientName: cleanRemainderCompanyName(uicSpaceMatch[2]),
+    }
+  }
+
+  // 2) Leading short alpha + digits prefix (e.g. "QT-101-Acme", "VT-95161 - Mia", "ENQ 2026 - Co")
+  const alphaDashMatch = stem.match(
+    /^\s*([A-Za-z]{1,4}\s*-\s*\d{2,}[A-Za-z0-9]*)(?:\s*[-–—:]+\s*|_+|\s+)(.+)$/,
+  )
+  if (alphaDashMatch) {
+    return {
+      quoteNumber: alphaDashMatch[1].replace(/\s+/g, ''),
+      clientName: cleanRemainderCompanyName(alphaDashMatch[2]),
+    }
+  }
+  const alphaSpaceMatch = stem.match(
+    /^\s*([A-Za-z]{1,4}\s+\d{3,}[A-Za-z0-9]*)\s*[-–—:]+\s*(.+)$/,
+  )
+  if (alphaSpaceMatch) {
+    return {
+      quoteNumber: alphaSpaceMatch[1].replace(/\s+/g, '-'),
+      clientName: cleanRemainderCompanyName(alphaSpaceMatch[2]),
+    }
+  }
+
+  // 3) Leading digits + optional alphanumeric suffix before `-`, `–`, `—`, `:`, or `_`
+  const numSepMatch = stem.match(
+    /^\s*(\d{2,}[A-Za-z0-9]*(?:\s*-\s*[Rr]\d*(?=\s*[-–—:]))?)(?:\s*[-–—:]+\s*|_+)(.+)$/,
+  )
+  if (numSepMatch) {
+    return {
+      quoteNumber: numSepMatch[1].replace(/\s+/g, ''),
+      clientName: cleanRemainderCompanyName(numSepMatch[2]),
+    }
+  }
+
+  // 4) Leading digits(+letters) separated only by spaces before the company name
+  const numSpaceMatch = stem.match(/^\s*(\d{3,}[A-Za-z]+[A-Za-z0-9]*|\d{4,})\s+(.+)$/)
+  if (numSpaceMatch) {
+    return {
+      quoteNumber: numSpaceMatch[1].trim(),
+      clientName: cleanRemainderCompanyName(numSpaceMatch[2]),
+    }
+  }
+
+  return {
+    quoteNumber: '',
+    clientName: cleanRemainderCompanyName(stem),
+  }
+}
+
+/**
+ * Turns `95161-Mia_Arabia_Valve_Test.pdf`, `75691R1 - Chongqing Industrial.xlsx`,
  * or `UIC_L_5-Majan (9).pdf` into a clean editable company name.
  */
 export function clientNameFromFileName(fileName: string): string {
-  let name = fileName.replace(/\.[^.]+$/, '').replace(/^\uFEFF/, '')
-  // Strip copy suffix like " (9)" or " (1)"
-  name = name.replace(/\s*\(\d+\)\s*$/, '').trim()
-  // Replace underscores with spaces before stripping reference prefixes
-  name = name.replace(/_/g, ' ').replace(/\s+/g, ' ').trim()
-  // Strip UIC reference prefixes like "UIC L 5-" or "UIC-Q-1001-"
-  name = name.replace(/^\s*UIC\s*[-\s]*[A-Za-z]?\s*[-\s]*\d+\s*[-–—:]\s*/i, '').trim()
-  // Strip leading numeric job/quote reference codes like "95161-" or "88953 - "
-  name = name.replace(/^\s*\d{3,}\s*[-–—:]\s*/, '').trim()
-  // Strip short alphanumeric job codes like "QT-101-" or "ENQ 2026 -"
-  name = name.replace(/^\s*[A-Za-z]{1,4}\s*-?\s*\d{2,}\s*[-–—:]\s*/, '').trim()
-  name = name.replace(/\s+/g, ' ').trim()
-  return isVendorName(name) ? '' : name
+  return parseQuoteAndClientFromFileName(fileName).clientName
 }
 
 /** Split a CSV row while honouring quoted cells, escaped quotes and CRLF. */
@@ -326,24 +454,31 @@ function extractMetaFromPreHeader(
   const preHeaderRows = usable.slice(0, Math.min(headerIndex || 15, 18))
   const meta: ParsedEquipmentPayload['quoteMeta'] & { company?: string } = {}
 
-  for (const row of preHeaderRows) {
+  for (let rowIdx = 0; rowIdx < preHeaderRows.length; rowIdx += 1) {
+    const row = preHeaderRows[rowIdx]
+    let rowHasAttn = false
     for (let col = 0; col < row.length; col += 1) {
       const cellText = textValue(row[col])
       if (!cellText) continue
       const nextText = textValue(row[col + 1])
 
       if (/^attn\.?\s*to\b/i.test(cellText)) {
+        rowHasAttn = true
         const inline = cellText.replace(/^attn\.?\s*to\s*[:\-]?\s*/i, '').trim()
-        meta.attnTo = inline || nextText || meta.attnTo
+        meta.attnTo = inline || (nextText && !/^(ref|date|code)\b/i.test(nextText) ? nextText : '') || meta.attnTo
       } else if (/^ref\.?\b/i.test(cellText)) {
         const inline = cellText.replace(/^ref\.?\s*(?:no\.?)?\s*[:\-]?\s*/i, '').trim()
-        meta.ref = inline || nextText || meta.ref
+        const candidate = inline || nextText || ''
+        if (isCompleteQuoteRef(candidate)) meta.ref = candidate
       } else if (/^location\b/i.test(cellText)) {
         const inline = cellText.replace(/^location\s*[:\-]?\s*/i, '').trim()
         meta.location = inline || nextText || meta.location
       } else if (/^project\b/i.test(cellText)) {
         const inline = cellText.replace(/^project\s*[:\-]?\s*/i, '').trim()
         meta.project = inline || nextText || meta.project
+      } else if (/^code\b/i.test(cellText)) {
+        const inline = cellText.replace(/^code\s*[:\-]?\s*/i, '').trim()
+        meta.clientCode = inline || nextText || meta.clientCode
       } else if (/^date\b/i.test(cellText)) {
         const inline = cellText.replace(/^date\s*[:\-]?\s*/i, '').trim()
         const iso = isoDate(inline || nextText, '')
@@ -356,6 +491,19 @@ function extractMetaFromPreHeader(
         if (candidate && !/^attn/i.test(companyMatch[1])) {
           meta.company = candidate
         }
+      }
+    }
+
+    // In UIC layouts, the row immediately after `Attn To:` holds the Client Company Name in col 0
+    if (rowHasAttn && !meta.company && preHeaderRows[rowIdx + 1]) {
+      const candidateText = textValue(preHeaderRows[rowIdx + 1][0])
+      if (
+        candidateText &&
+        !/^(location|project|dear\s+sir|ref|date|code)\b/i.test(candidateText) &&
+        !isVendorName(candidateText)
+      ) {
+        const cleaned = cleanDetectedCompanyName(candidateText)
+        if (cleaned) meta.company = cleaned
       }
     }
   }
@@ -482,12 +630,16 @@ export function rowsFromMatrix(matrix: unknown[][], detectedCompany = ''): Unkno
   return rows
 }
 
-export function parseCsvRows(content: string): UnknownRecord[] {
-  const matrix = content
+export function parseRawCsvMatrix(content: string): string[][] {
+  return content
     .replace(/^\uFEFF/, '')
     .split(/\r?\n/)
     .filter((line) => line.trim().length > 0)
     .map((line) => splitCsvLine(line))
+}
+
+export function parseCsvRows(content: string): UnknownRecord[] {
+  const matrix = parseRawCsvMatrix(content)
   const usable = matrix.filter((row) => Array.isArray(row) && row.some((cell) => textValue(cell)))
   const headerIndex = usable.length > 0 ? findHeaderIndex(usable) : 0
   const detectedCompany = extractCompanyFromMatrixHeader(matrix, headerIndex)
@@ -530,11 +682,28 @@ function extractRowsFromJson(data: unknown): UnknownRecord[] {
   return []
 }
 
+export async function readRawWorkbookMatrices(
+  bytes: Uint8Array,
+): Promise<Array<{ sheetName: string; matrix: unknown[][] }>> {
+  const workbook = XLSX.read(bytes, { type: 'array', cellDates: false })
+  return workbook.SheetNames.map((sheetName) => {
+    const sheet = workbook.Sheets[sheetName]
+    const matrix = sheet
+      ? XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+          header: 1,
+          defval: '',
+          blankrows: false,
+          raw: true,
+        })
+      : []
+    return { sheetName, matrix }
+  })
+}
+
 async function rowsFromWorkbook(
   input: string | Uint8Array,
   type: 'string' | 'base64' | 'array',
 ): Promise<UnknownRecord[]> {
-  const XLSX = await import('xlsx')
   const workbook = XLSX.read(input, { type })
   const rows: UnknownRecord[] = []
   for (const sheetName of workbook.SheetNames) {
@@ -548,14 +717,14 @@ async function rowsFromWorkbook(
     })
     const usable = matrix.filter((row) => Array.isArray(row) && row.some((cell) => textValue(cell)))
     const headerIndex = usable.length > 0 ? findHeaderIndex(usable) : 0
-    const detectedCompany = extractCompanyFromMatrixHeader(matrix, headerIndex, sheetName)
+    const metaPre = extractMetaFromPreHeader(matrix, headerIndex)
+    const detectedCompany = metaPre.company || extractCompanyFromMatrixHeader(matrix, headerIndex, sheetName)
     rows.push(...rowsFromMatrix(matrix, detectedCompany))
   }
   return rows
 }
 
 async function workbookToCsvText(bytes: Uint8Array): Promise<string> {
-  const XLSX = await import('xlsx')
   const workbook = XLSX.read(bytes, { type: 'array' })
   const parts: string[] = []
   for (const sheetName of workbook.SheetNames) {
@@ -626,7 +795,7 @@ function groupWordsIntoColumns(words: PdfWord[]): Array<{ text: string; minX: nu
   return columns
 }
 
-async function extractPdfContent(bytes: Uint8Array): Promise<ExtractedPdf> {
+export async function extractPdfContent(bytes: Uint8Array): Promise<ExtractedPdf> {
   const [pdfjs, worker] = await Promise.all([
     import('pdfjs-dist'),
     import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
@@ -729,28 +898,58 @@ export async function extractPdfRows(bytes: Uint8Array): Promise<UnknownRecord[]
     }
   })
 
-  // Extract metadata (Attn To, Ref, Date, Location, Project, Company) from lines above the table
+  // Extract metadata (Attn To, Ref, Date, Code, Location, Project, Company) from lines above the table
   let pdfDetectedCompany = ''
   const pdfMeta: ParsedEquipmentPayload['quoteMeta'] = {}
   const scanTop = headerIndex > 0 ? lines.slice(0, headerIndex) : lines.slice(0, 25)
   for (let i = 0; i < scanTop.length; i += 1) {
     const text = scanTop[i].text
-    if (isVendorName(text)) continue
-    const attn = text.match(/\bAttn\.?\s*To\s*[:\-]\s*(.+?)(?:\s{2,}|\s+(?:Ref\.?|Quote|Date|Location)\b|$)/i)
-    if (attn?.[1] && !pdfMeta.attnTo) pdfMeta.attnTo = attn[1].trim()
-    const refMatch = text.match(/\bRef\.?\s*[:\-]\s*([A-Za-z0-9\-/]+)/i)
-    if (refMatch?.[1] && !pdfMeta.ref) pdfMeta.ref = refMatch[1].trim()
-    const locMatch = text.match(/\bLocation\s*[:\-]\s*(.+?)(?:\s{2,}|\s+(?:Ref\.?|Date|Currency)\b|$)/i)
+    if (isVendorName(text) && !/\b(?:attn\.?\s*to|ref\.?)\s*:/i.test(text)) continue
+    const attn = text.match(/\bAttn\.?\s*To\s*[:\-]?\s*(.+?)(?:\s+(?:Ref\.?|Quote|Date|Location)\b|$)/i)
+    if (attn?.[1] && !pdfMeta.attnTo) {
+      const cleanedAttn = attn[1].trim()
+      if (!/^(ref|date)\b/i.test(cleanedAttn)) pdfMeta.attnTo = cleanedAttn
+    }
+    const refMatch = text.match(/\bRef\.?\s*[:\-]\s*([A-Za-z0-9\-/_]+)/i)
+    if (refMatch?.[1] && !pdfMeta.ref && isCompleteQuoteRef(refMatch[1])) {
+      pdfMeta.ref = refMatch[1].trim()
+    }
+    const dateMatch = text.match(/\bDate\s*[:\-]\s*([0-9]{1,2}[-\s/][A-Za-z0-9]{2,12}[-\s/][0-9]{2,4}|\d{4}-\d{2}-\d{2})/i)
+    if (dateMatch?.[1] && !pdfMeta.date) {
+      const parsedIso = isoDate(dateMatch[1].trim(), '')
+      if (parsedIso) pdfMeta.date = parsedIso
+    }
+    const codeMatch = text.match(/\bCode\s*[:\-]\s*([A-Za-z0-9\-_/]+)/i)
+    if (codeMatch?.[1] && !pdfMeta.clientCode) pdfMeta.clientCode = codeMatch[1].trim()
+    const locMatch = text.match(/\bLocation\s*[:\-]\s*(.+?)(?:\s{2,}|\s+(?:Ref\.?|Date|Code|Currency)\b|$)/i)
     if (locMatch?.[1] && !pdfMeta.location) pdfMeta.location = locMatch[1].trim()
     const projMatch = text.match(/\bProject\s*[:\-]\s*(.+)$/i)
     if (projMatch?.[1] && !pdfMeta.project) pdfMeta.project = projMatch[1].trim()
+    const headingMatch = text.match(/^QUOTATION\s+FOR\s+(.+)$/i)
+    if (headingMatch?.[1] && !(pdfMeta as Record<string, unknown>).serviceHeading) {
+      ;(pdfMeta as Record<string, unknown>).serviceHeading = headingMatch[1].trim()
+    }
 
     const companyMatch = text.match(COMPANY_LABEL_RE)
     if (companyMatch?.[2] && !pdfDetectedCompany && !/^attn/i.test(companyMatch[1])) {
       const candidate = cleanDetectedCompanyName(
-        companyMatch[2].split(/\s{2,}|\s+(?:Ref|Quote|Date|PO)\b/i)[0] || '',
+        companyMatch[2].split(/\s{2,}|\s+(?:Ref|Quote|Date|PO|Code)\b/i)[0] || '',
       )
       if (candidate) pdfDetectedCompany = candidate
+    }
+
+    // In UIC PDFs, the client company name typically sits directly beneath the `Attn To:` line
+    if (/\bAttn\.?\s*To\s*:/i.test(text) && !pdfDetectedCompany && scanTop[i + 1]) {
+      const nextCells = scanTop[i + 1].cells
+      const leftCell = (nextCells[0] || scanTop[i + 1].text || '').split(/\b(?:Date|Ref\.?)\s*:/i)[0].trim()
+      if (
+        leftCell &&
+        !/^(location|project|dear\s+sir|quotation\s+for|terms|ref\.?|date)\b/i.test(leftCell) &&
+        !isVendorName(leftCell)
+      ) {
+        const candidate = cleanDetectedCompanyName(leftCell)
+        if (candidate) pdfDetectedCompany = candidate
+      }
     }
   }
 
@@ -797,7 +996,27 @@ export async function extractPdfRows(bytes: Uint8Array): Promise<UnknownRecord[]
         }
       })
 
+    const bucketPdfWords = (words: PdfWord[]): Record<string, string> => {
+      const vals: Record<string, string> = {}
+      for (const word of words) {
+        const wCenter = word.x + (word.width || 0) / 2
+        let colDef = columnDefs.find((c) => wCenter >= c.leftBound && wCenter < c.rightBound)
+        if (!colDef) {
+          colDef = columnDefs.reduce((best, cur) =>
+            Math.abs(cur.centerX - wCenter) < Math.abs(best.centerX - wCenter) ? cur : best,
+          )
+        }
+        if (colDef) {
+          vals[colDef.key] = vals[colDef.key] ? `${vals[colDef.key]} ${word.text}` : word.text
+        }
+      }
+      return vals
+    }
+
     let inStoppedSection = false
+    const pendingTopDesc: string[] = []
+    const pendingTopRemarks: string[] = []
+
     for (let i = dataStartIndex; i < lines.length; i += 1) {
       const line = lines[i]
 
@@ -809,6 +1028,8 @@ export async function extractPdfRows(bytes: Uint8Array): Promise<UnknownRecord[]
       )
       if (headerRepeatScore >= 3) {
         inStoppedSection = false
+        pendingTopDesc.length = 0
+        pendingTopRemarks.length = 0
         continue
       }
 
@@ -819,32 +1040,41 @@ export async function extractPdfRows(bytes: Uint8Array): Promise<UnknownRecord[]
       if (inStoppedSection) continue
       if (isFooterRow(line.cells) || isNonEquipmentLine(line.text)) continue
 
-      // Bucket each word into its exact X column
-      const rowValues: Record<string, string> = {}
-      for (const word of line.words) {
-        const wCenter = word.x + (word.width || 0) / 2
-        let colDef = columnDefs.find((c) => wCenter >= c.leftBound && wCenter < c.rightBound)
-        if (!colDef) {
-          colDef = columnDefs.reduce((best, cur) =>
-            Math.abs(cur.centerX - wCenter) < Math.abs(best.centerX - wCenter) ? cur : best,
-          )
-        }
-        if (colDef) {
-          rowValues[colDef.key] = rowValues[colDef.key]
-            ? `${rowValues[colDef.key]} ${word.text}`
-            : word.text
-        }
-      }
-
+      const rowValues = bucketPdfWords(line.words)
       const hasDesc = Boolean(rowValues.description?.trim())
       const hasSNo = Boolean(rowValues.sNo?.trim())
       const hasQty = Boolean(rowValues.quantity?.trim())
       const hasRate = Boolean(rowValues.rate?.trim())
       const hasAmount = Boolean(rowValues.amount?.trim())
       const hasRemarks = Boolean(rowValues.remarks?.trim())
+      const hasNumericCell = hasSNo || hasQty || hasRate || hasAmount
 
-      // Continuation description / remarks line: attach to previous row instead of creating a phantom row
-      if (rows.length > 0 && !hasSNo && !hasQty && !hasRate && !hasAmount && (hasDesc || hasRemarks)) {
+      // Description-only line (no S No / Qty / Rate / Amount)
+      if (!hasNumericCell && (hasDesc || hasRemarks)) {
+        // Look ahead to check if the next line holds vertically centered numbers WITHOUT description text
+        let nextIsCenteredNumbers = false
+        for (let look = i + 1; look < Math.min(i + 3, lines.length); look += 1) {
+          const nextLine = lines[look]
+          if (nextLine.pageNumber !== line.pageNumber || line.y - nextLine.y > 22) break
+          if (PDF_STOP_SECTION_RE.test(nextLine.text) || isFooterRow(nextLine.cells)) break
+          const nextVals = bucketPdfWords(nextLine.words)
+          const nextHasNum = Boolean(
+            nextVals.sNo?.trim() || nextVals.quantity?.trim() || nextVals.rate?.trim() || nextVals.amount?.trim(),
+          )
+          const nextHasDesc = Boolean(nextVals.description?.trim())
+          if (nextHasNum && !nextHasDesc) {
+            nextIsCenteredNumbers = true
+            break
+          }
+          if (nextHasNum) break
+        }
+
+        if (nextIsCenteredNumbers || rows.length === 0) {
+          if (hasDesc) pendingTopDesc.push(rowValues.description.trim())
+          if (hasRemarks) pendingTopRemarks.push(rowValues.remarks.trim())
+          continue
+        }
+
         const prev = rows[rows.length - 1]
         if (hasDesc) {
           prev.description = `${String(prev.description || '').trim()} ${rowValues.description.trim()}`.trim()
@@ -855,9 +1085,18 @@ export async function extractPdfRows(bytes: Uint8Array): Promise<UnknownRecord[]
         continue
       }
 
-      if (!hasDesc && !hasRate && !hasAmount && !hasQty) continue
+      if (!hasDesc && !hasRate && !hasAmount && !hasQty && pendingTopDesc.length === 0) continue
 
-      const row: UnknownRecord = { ...rowValues }
+      const combinedDesc = [...pendingTopDesc, rowValues.description?.trim() || ''].filter(Boolean).join(' ').trim()
+      const combinedRemarks = [...pendingTopRemarks, rowValues.remarks?.trim() || ''].filter(Boolean).join(' ').trim()
+      pendingTopDesc.length = 0
+      pendingTopRemarks.length = 0
+
+      const row: UnknownRecord = {
+        ...rowValues,
+        ...(combinedDesc ? { description: combinedDesc } : {}),
+        ...(combinedRemarks ? { remarks: combinedRemarks } : {}),
+      }
       if (pdfDetectedCompany) row.__detectedCompany = pdfDetectedCompany
       if (Object.keys(pdfMeta).length > 0) row.__meta = pdfMeta
       rows.push(row)
@@ -931,7 +1170,7 @@ export async function extractPdfRows(bytes: Uint8Array): Promise<UnknownRecord[]
   return rows
 }
 
-async function readBytes(source: ImportSource): Promise<Uint8Array> {
+export async function readBytes(source: ImportSource): Promise<Uint8Array> {
   if (source.kind === 'file') return new Uint8Array(await source.file.arrayBuffer())
   const api = window.electronAPI
   if (!api?.readFileBase64) throw new Error('Binary file reading is not available in this runtime')
@@ -943,7 +1182,7 @@ async function readBytes(source: ImportSource): Promise<Uint8Array> {
   return bytes
 }
 
-async function readTextSource(source: ImportSource): Promise<string> {
+export async function readTextSource(source: ImportSource): Promise<string> {
   if (source.kind === 'file') return await source.file.text()
   const api = window.electronAPI
   if (!api?.readFile) throw new Error('File reading is not available in this runtime')
@@ -988,6 +1227,7 @@ export interface ImportGroup {
   source: ImportSource
   rows: UnknownRecord[]
   clientName: string
+  quoteNumber?: string
 }
 
 /**
@@ -995,18 +1235,19 @@ export interface ImportGroup {
  * when non-generic, and falling back to explicit non-vendor header fields.
  */
 export function inferClientName(source: ImportSource, rows: UnknownRecord[]): string {
-  const fromFileName = clientNameFromFileName(source.name)
+  const parsedFile = parseQuoteAndClientFromFileName(source.name)
+  const fromFileName = parsedFile.clientName
   if (fromFileName && !isGenericImportName(fromFileName) && !isVendorName(fromFileName)) {
     return fromFileName
   }
   for (const row of rows) {
     for (const alias of ITEM_ALIASES.client) {
-      const value = textValue(pickField(row, [alias]))
+      const value = stripLeadingQuotePrefix(textValue(pickField(row, [alias])), parsedFile.quoteNumber)
       if (value && !/^(unknown client|unknown|n\/a|-)$/i.test(value) && !isVendorName(value)) {
         return value
       }
     }
-    const detected = textValue(row.__detectedCompany)
+    const detected = stripLeadingQuotePrefix(textValue(row.__detectedCompany), parsedFile.quoteNumber)
     if (detected && !isVendorName(detected)) return detected
   }
   return fromFileName || ''
@@ -1023,9 +1264,22 @@ export async function readImportSources(
   for (const source of sources) {
     try {
       const parsed = await readQuotationImportRows(source)
+      const parsedFile = parseQuoteAndClientFromFileName(source.name)
+      const firstRow = parsed[0]
+      const metaRef = firstRow && isRecord(firstRow.__meta) ? textValue(firstRow.__meta.ref) : ''
+      const rowQuote = firstRow ? textValue(pickField(firstRow, ITEM_ALIASES.quoteNumber)) : ''
+      const quoteNumber =
+        (isCompleteQuoteRef(metaRef) ? metaRef : '') ||
+        (isCompleteQuoteRef(rowQuote) ? rowQuote : '') ||
+        parsedFile.quoteNumber
       rows.push(...parsed)
       files.push(source.name)
-      groups.push({ source, rows: parsed, clientName: inferClientName(source, parsed) })
+      groups.push({
+        source,
+        rows: parsed,
+        clientName: stripLeadingQuotePrefix(inferClientName(source, parsed), quoteNumber),
+        quoteNumber,
+      })
     } catch (error) {
       errors.push(`${source.name}: ${error instanceof Error ? error.message : 'Could not read file'}`)
     }
@@ -1227,8 +1481,13 @@ export async function parseEquipmentFile(
     }
   }
 
-  const detectedCompanyName =
-    inferPriceBookCompany(source, flattened) || inferClientName(source, flattened)
+  const parsedFile = parseQuoteAndClientFromFileName(source.name)
+  if (!quoteMeta.ref || !isCompleteQuoteRef(quoteMeta.ref)) {
+    quoteMeta.ref = parsedFile.quoteNumber || undefined
+  }
+
+  const rawCompany = inferPriceBookCompany(source, flattened) || inferClientName(source, flattened)
+  const detectedCompanyName = stripLeadingQuotePrefix(rawCompany, quoteMeta.ref || parsedFile.quoteNumber)
 
   const items: ParsedImportRow[] = []
   const flagged: FlaggedImportRow[] = []

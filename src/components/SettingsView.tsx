@@ -387,17 +387,17 @@ function CompanySettingsForm({ settings, onChange }: { settings: any; onChange: 
 const DOCUMENT_FORMATS = [
   {
     id: 'uic-official',
-    title: 'UIC Official Dual Format (Auto Standard / Valve)',
-    badge: 'Recommended',
+    title: 'Blue Format',
+    badge: 'Blue',
     description:
-      'Uses the official navy UIC banner & footer for Standard Inspection quotes and the white UIC letterhead & Jubail footer for Valve Hydro Test quotes.',
+      'Uses the official blue UIC header & footer for standard quotations (Valve hydro test quotes use the white header).',
   },
   {
     id: 'valve-test',
-    title: 'UIC White Letterhead & Hydro Test Header',
-    badge: '95161-Mia Arabia Ref',
+    title: 'White Format',
+    badge: 'White',
     description:
-      'Applies the official white UIC letterhead banner (CR No. 2055011643, UKAS ISO) and Jubail footer across all exported quotations.',
+      'Applies the official white UIC letterhead header (CR No. 2055011643, UKAS ISO) and Jubail footer across all exported quotations.',
   },
 ] as const
 
@@ -521,8 +521,8 @@ function LetterheadSettingsForm({
   const update = (field: string, value: any) => onChange({ letterhead: { ...settings, [field]: value } })
   const activeFormat = settings.documentFormat === 'valve-test' ? 'valve-test' : 'uic-official'
 
-  const showHeader = settings.showHeaderImage !== false && settings.showLogo !== false
-  const showFooter = settings.showFooterImage !== false && settings.showLogo !== false
+  const showHeader = settings.showHeaderImage !== false
+  const showFooter = settings.showFooterImage !== false
   const showWatermark = settings.showWatermark !== false
   const wmOpacity = typeof settings.watermarkOpacity === 'number' ? settings.watermarkOpacity : 0.1
   const wmScale = typeof settings.watermarkScale === 'number' ? settings.watermarkScale : 1
@@ -683,7 +683,7 @@ function LetterheadSettingsForm({
             {showWatermark && (
               <div className={`pointer-events-none absolute inset-0 flex ${wmPosClass} overflow-hidden`}>
                 <img
-                  src={settings.watermarkImage || './assets/aistudio/letter_head_UIC_bec4c0c3.png'}
+                  src={settings.watermarkImage || './assets/aistudio/uic_watermark_logo.jpg'}
                   alt=""
                   className="max-w-[55%] max-h-[55%] object-contain select-none"
                   style={{ opacity: wmOpacity, transform: `scale(${wmScale})` }}
@@ -696,14 +696,15 @@ function LetterheadSettingsForm({
                 settings.headerImage ? (
                   <img src={settings.headerImage} alt="Custom Header" className="w-full max-h-20 object-contain" />
                 ) : activeFormat === 'uic-official' ? (
-                  <div className="rounded bg-[#1D3B8B] text-white px-4 py-2 flex items-center justify-between text-xs">
-                    <span className="font-bold tracking-wide text-sm">{company?.name || 'UNIVERSAL INSPECTION CO. LTD.'}</span>
-                    <span className="opacity-90">CR No. {company?.vatNumber || '2055011643'} · UKAS ISO</span>
-                  </div>
+                  <img
+                    src="./assets/aistudio/blue_head_UIC.jpg"
+                    alt="Official UIC Blue Header"
+                    className="w-full max-h-20 object-contain"
+                  />
                 ) : (
                   <img
                     src="./assets/aistudio/letter_head_UIC_bec4c0c3.png"
-                    alt="Official UIC Letterhead"
+                    alt="Official UIC White Letterhead"
                     className="w-full max-h-20 object-contain"
                   />
                 )
@@ -738,51 +739,20 @@ function LetterheadSettingsForm({
                 settings.footerImage ? (
                   <img src={settings.footerImage} alt="Custom Footer" className="w-full max-h-14 object-contain" />
                 ) : activeFormat === 'uic-official' ? (
-                  <div className="rounded bg-[#1D3B8B] text-white px-3 py-1.5 flex items-center justify-between text-[11px]">
-                    <span>P.O. Box No. 2072, Jubail 31951, K.S.A.</span>
-                    <span>Page 1 of 1</span>
-                    <span>{company?.website || 'www.ui.com.sa'}</span>
-                  </div>
+                  <img
+                    src="./assets/aistudio/blue_foot_UIC.jpg"
+                    alt="Official UIC Blue Footer"
+                    className="w-full max-h-14 object-contain"
+                  />
                 ) : (
                   <img
                     src="./assets/aistudio/letter_foot_UIC_8f7778cc.png"
-                    alt="Official UIC Footer"
+                    alt="Official UIC White Footer"
                     className="w-full max-h-14 object-contain"
                   />
                 )
               )}
             </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="glass-elevated p-6 rounded-2xl border border-border-subtle">
-        <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
-          <FileText className="w-5 h-5" />
-          Letterhead Labels &amp; Print Options
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm font-medium text-text-secondary mb-2">Logo Position</label>
-            <select value={settings.logoPosition} onChange={e => update('logoPosition', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle">
-              <option value="left">Left</option>
-              <option value="center">Center</option>
-              <option value="right">Right</option>
-            </select>
-          </div>
-          <div className="flex items-end">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={settings.showLogo} onChange={e => update('showLogo', e.target.checked)} className="w-4 h-4 rounded border-border-default text-primary focus:ring-primary" />
-              <span className="text-sm font-medium text-text-secondary">Show Official / Custom Banners</span>
-            </label>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-text-secondary mb-2">Header Text</label>
-            <input type="text" value={settings.headerText || ''} onChange={e => update('headerText', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-text-secondary mb-2">Footer Text</label>
-            <input type="text" value={settings.footerText || ''} onChange={e => update('footerText', e.target.value)} className="w-full glass-hover px-3 py-2 rounded-lg text-sm focus-ring bg-bg-secondary border border-border-subtle" />
           </div>
         </div>
       </div>

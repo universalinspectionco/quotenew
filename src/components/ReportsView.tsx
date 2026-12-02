@@ -1,8 +1,5 @@
-"use client"
-
-import React from 'react'
+import React, { useRef, useState, useMemo } from 'react'
 import { motion } from 'motion/react'
-import { useState, useMemo } from 'react'
 import {
   TrendingUp,
   DollarSign,
@@ -13,17 +10,54 @@ import {
   Mail,
   XCircle,
   AlertTriangle,
+  Upload,
+  FileUp,
+  Eye,
+  FileSpreadsheet,
 } from 'lucide-react'
 import { useStore } from '@/services/store'
-import { exportAllTimeReport } from '@/utils/quotationExport'
+import { exportAllTimeReport, exportFormattedReportPdf } from '@/utils/quotationExport'
 import { formatCurrency, formatNumber } from '@/utils/formatters'
+import {
+  importedRecordsToQuotations,
+  parsePastQuotationFiles,
+  parsePastReportFiles,
+  type ImportedReportRecord,
+} from '@/utils/reportImport'
+import type { ImportSource } from '@/utils/quotationImport'
+import type { Quotation } from '@/types'
+import { ReportImportModal } from '@/components/ReportImportModal'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 export function ReportsView() {
-  const { quotations, priceBook, settings, addToast } = useStore()
+  const { quotations, priceBook, settings, addToast, addQuotation } = useStore()
   const [dateRange, setDateRange] = useState<'month' | 'quarter' | 'year' | 'all'>('all')
   const [chartType, setChartType] = useState<'revenue' | 'quotes' | 'clients' | 'conversion'>('revenue')
+
+  const [importedRecords, setImportedRecords] = useState<ImportedReportRecord[]>([])
+  const [importErrors, setImportErrors] = useState<string[]>([])
+  const [importedFiles, setImportedFiles] = useState<string[]>([])
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [includeExistingInReport, setIncludeExistingInReport] = useState(true)
+  const [reportScope, setReportScope] = useState<'stored' | 'imported' | 'combined'>('stored')
+  const [isImporting, setIsImporting] = useState(false)
+
+  const reportInputRef = useRef<HTMLInputElement | null>(null)
+  const quotationInputRef = useRef<HTMLInputElement | null>(null)
+
+  const importedQuotes = useMemo(
+    () => importedRecordsToQuotations(importedRecords, settings),
+    [importedRecords, settings],
+  )
+
+  const activeQuotes = useMemo(() => {
+    if (reportScope === 'imported' && importedQuotes.length > 0) return importedQuotes
+    if (reportScope === 'combined' && importedQuotes.length > 0) {
+      return [...quotations, ...importedQuotes]
+    }
+    return quotations
+  }, [quotations, importedQuotes, reportScope])
 
   const filteredQuotes = useMemo(() => {
     const now = new Date()
@@ -41,8 +75,8 @@ export function ReportsView() {
       default:
         startDate = new Date(0)
     }
-    return quotations.filter(q => new Date(q.date) >= startDate)
-  }, [quotations, dateRange])
+    return activeQuotes.filter(q => new Date(q.date) >= startDate)
+  }, [activeQuotes, dateRange])
 
   const monthlyData = useMemo(() => {
     const data: Record<string, { revenue: number; quotes: number; clients: Set<string>; approved: number }> = {}
@@ -110,19 +144,125 @@ export function ReportsView() {
     return breakdown
   }, [filteredQuotes])
 
-  const handleExport = async () => {
-    addToast({ type: 'info', title: 'Export Started', message: 'Generating UIC all-time report...' })
+  const activeScopeLabel = useMemo(() => {
+    if (reportScope === 'imported') return `Imported Records (${importedQuotes.length})`
+    if (reportScope === 'combined') return `Combined Quotations (${activeQuotes.length})`
+    return `Stored Quotations (${quotations.length})`
+  }, [reportScope, importedQuotes.length, activeQuotes.length, quotations.length])
+
+  const handleFilesSelected = async (fileList: FileList | null, mode: 'report' | 'quotation') => {
+    if (!fileList || fileList.length === 0) return
+    const sources: ImportSource[] = Array.from(fileList).map((file) => ({
+      kind: 'file',
+      file,
+      name: file.name,
+    }))
+    setIsImporting(true)
     try {
-      await exportAllTimeReport(quotations, settings)
-      addToast({ type: 'success', title: 'Exported', message: 'All-Time Quotation Report downloaded' })
+      const result =
+        mode === 'report'
+          ? await parsePastReportFiles(sources, settings, quotations)
+          : await parsePastQuotationFiles(sources, settings, quotations)
+
+      setImportedRecords((prev) => [...prev, ...result.records])
+      setImportErrors(result.errors)
+      setImportedFiles((prev) => Array.from(new Set([...prev, ...result.filesProcessed])))
+      setPreviewOpen(true)
+
+      if (result.records.length > 0) {
+        addToast({
+          type: 'success',
+          title: mode === 'report' ? 'Past Report Parsed' : 'Past Quotations Parsed',
+          message: `Loaded ${result.records.length} record(s) into preview for validation.`,
+        })
+      } else if (result.errors.length > 0) {
+        addToast({
+          type: 'warning',
+          title: 'Import Review Needed',
+          message: result.errors[0],
+        })
+      }
     } catch (err) {
-      console.error('Report export failed:', err)
-      addToast({ type: 'error', title: 'Export Failed', message: 'Could not generate the report.' })
+      addToast({
+        type: 'error',
+        title: 'Import Failed',
+        message: err instanceof Error ? err.message : 'Could not parse selected files.',
+      })
+    } finally {
+      setIsImporting(false)
+      if (reportInputRef.current) reportInputRef.current.value = ''
+      if (quotationInputRef.current) quotationInputRef.current.value = ''
     }
+  }
+
+  const handleGenerateExcel = async (targetQuotes: Quotation[] = filteredQuotes) => {
+    addToast({ type: 'info', title: 'Export Started', message: 'Generating formatted Excel report with summary...' })
+    try {
+      await exportAllTimeReport(targetQuotes, settings, {
+        title: 'Universal Inspection Co. Ltd. — Quotation Summary Report',
+        sourceLabel: activeScopeLabel,
+        currency: settings.defaults.currency || 'SAR',
+      })
+      addToast({ type: 'success', title: 'Exported', message: 'Formatted Quotation Excel Report downloaded' })
+    } catch (err) {
+      console.error('Excel report export failed:', err)
+      addToast({ type: 'error', title: 'Export Failed', message: 'Could not generate the Excel report.' })
+    }
+  }
+
+  const handleGeneratePdf = async (targetQuotes: Quotation[] = filteredQuotes) => {
+    addToast({ type: 'info', title: 'Export Started', message: 'Generating formatted PDF report with summary...' })
+    try {
+      await exportFormattedReportPdf(targetQuotes, settings, {
+        title: 'QUOTATION SUMMARY REPORT',
+        sourceLabel: activeScopeLabel,
+        currency: settings.defaults.currency || 'SAR',
+      })
+      addToast({ type: 'success', title: 'Exported', message: 'Formatted Quotation PDF Report downloaded' })
+    } catch (err) {
+      console.error('PDF report export failed:', err)
+      addToast({ type: 'error', title: 'Export Failed', message: 'Could not generate the PDF report.' })
+    }
+  }
+
+  const handleSaveToLibrary = (quotesToSave: Quotation[]) => {
+    const existingNums = new Set(quotations.map((q) => (q.quoteNumber || '').trim().toLowerCase()))
+    let added = 0
+    for (const q of quotesToSave) {
+      if (existingNums.has((q.quoteNumber || '').trim().toLowerCase())) continue
+      addQuotation(q)
+      existingNums.add((q.quoteNumber || '').trim().toLowerCase())
+      added += 1
+    }
+    addToast({
+      type: added > 0 ? 'success' : 'info',
+      title: added > 0 ? 'Saved to Quotes' : 'Already in Quotes',
+      message:
+        added > 0
+          ? `Added ${added} imported quotation(s) to local storage.`
+          : 'All selected quotations already exist in local storage.',
+    })
   }
 
   return (
     <div className="h-full flex flex-col animate-in">
+      <input
+        ref={reportInputRef}
+        type="file"
+        multiple
+        accept=".xlsx,.xls,.csv,.pdf,.json"
+        className="hidden"
+        onChange={(e) => handleFilesSelected(e.target.files, 'report')}
+      />
+      <input
+        ref={quotationInputRef}
+        type="file"
+        multiple
+        accept=".xlsx,.xls,.csv,.pdf,.json"
+        className="hidden"
+        onChange={(e) => handleFilesSelected(e.target.files, 'quotation')}
+      />
+
       <motion.div
         initial={{ opacity: 0, y: -20 }}
         animate={{ opacity: 1, y: 0 }}
@@ -138,14 +278,112 @@ export function ReportsView() {
           <motion.button
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.98 }}
-            onClick={handleExport}
-            className="glass-hover px-4 py-2 rounded-xl font-medium flex items-center gap-2 border border-primary/25 text-primary"
+            disabled={isImporting}
+            onClick={() => reportInputRef.current?.click()}
+            className="glass-hover px-3.5 py-2 rounded-xl font-medium flex items-center gap-2 border border-border-subtle text-text-primary text-sm"
+          >
+            <Upload className="w-4 h-4 text-primary" />
+            Import Past Reports
+          </motion.button>
+          <motion.button
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
+            disabled={isImporting}
+            onClick={() => quotationInputRef.current?.click()}
+            className="glass-hover px-3.5 py-2 rounded-xl font-medium flex items-center gap-2 border border-border-subtle text-text-primary text-sm"
+          >
+            <FileUp className="w-4 h-4 text-secondary" />
+            Import Past Quotations
+          </motion.button>
+          {importedRecords.length > 0 && (
+            <motion.button
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.98 }}
+              onClick={() => setPreviewOpen(true)}
+              className="glass-hover px-3.5 py-2 rounded-xl font-medium flex items-center gap-2 border border-warning/40 text-warning text-sm"
+            >
+              <Eye className="w-4 h-4" />
+              Review Imported ({importedRecords.length})
+            </motion.button>
+          )}
+          <motion.button
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
+            onClick={() => handleGenerateExcel(filteredQuotes)}
+            className="glass-hover px-3.5 py-2 rounded-xl font-medium flex items-center gap-2 border border-primary/25 text-primary text-sm"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            Export Excel
+          </motion.button>
+          <motion.button
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
+            onClick={() => handleGeneratePdf(filteredQuotes)}
+            className="glass-hover px-3.5 py-2 rounded-xl font-medium flex items-center gap-2 border border-secondary/25 text-secondary text-sm"
           >
             <Download className="w-4 h-4" />
-            Export Report
+            Export PDF
           </motion.button>
         </div>
       </motion.div>
+
+      {importedRecords.length > 0 && (
+        <div className="mb-5 px-4 py-3 rounded-2xl glass-elevated border border-primary/25 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-text-secondary">
+            <span className="font-semibold text-text-primary">Imported Dataset Loaded:</span>
+            <span>{importedQuotes.length} selected record(s) from {importedFiles.length} file(s)</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {(['stored', 'imported', 'combined'] as const).map((scope) => (
+              <button
+                key={scope}
+                type="button"
+                onClick={() => setReportScope(scope)}
+                className={`px-3 py-1 rounded-lg font-medium border transition-colors ${
+                  reportScope === scope
+                    ? 'bg-primary text-white border-primary'
+                    : 'bg-bg-secondary text-text-secondary border-border-subtle hover:text-text-primary'
+                }`}
+              >
+                {scope === 'stored'
+                  ? `Stored (${quotations.length})`
+                  : scope === 'imported'
+                    ? `Imported (${importedQuotes.length})`
+                    : `Combined (${quotations.length + importedQuotes.length})`}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setImportedRecords([])
+                setImportedFiles([])
+                setImportErrors([])
+                setReportScope('stored')
+              }}
+              className="px-2.5 py-1 rounded-lg text-text-muted hover:text-error"
+            >
+              Clear Import
+            </button>
+          </div>
+        </div>
+      )}
+
+      <ReportImportModal
+        open={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        records={importedRecords}
+        parseErrors={importErrors}
+        filesProcessed={importedFiles}
+        existingQuotations={quotations}
+        settings={settings}
+        includeExistingInReport={includeExistingInReport}
+        onToggleIncludeExisting={setIncludeExistingInReport}
+        onUpdateRecords={setImportedRecords}
+        onApplyToDashboard={() => setReportScope(includeExistingInReport ? 'combined' : 'imported')}
+        onSaveToLibrary={handleSaveToLibrary}
+        onGenerateExcel={handleGenerateExcel}
+        onGeneratePdf={handleGeneratePdf}
+      />
 
       <motion.div
         initial={{ opacity: 0, y: 10 }}

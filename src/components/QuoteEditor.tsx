@@ -2096,9 +2096,9 @@ export function QuoteEditor({ selectedQuoteId }: { selectedQuoteId?: string }) {
                       <p className="flex items-center gap-2">
                         <CheckCircle className="w-4 h-4 text-success" />
                         Header/Footer:{' '}
-                        {settings.letterhead?.documentFormat === 'valve-test'
-                          ? 'Valve Hydro Test'
-                          : 'UIC Official Banner'}
+                        {settings.letterhead?.documentFormat === 'valve-test' || formData.type === 'valve'
+                          ? 'White Format'
+                          : 'Blue Format'}
                       </p>
                     </div>
 
@@ -2339,9 +2339,8 @@ function QuotationDocumentPreviewModal({
   const companyName = (quote.client?.company || quote.client?.name || "").trim() || "Company Name Required"
   const attnTo = (quote.attnTo || quote.client?.name || "").trim()
 
-  const showBanner = settings.letterhead?.showLogo !== false
-  const showHeader = showBanner && settings.letterhead?.showHeaderImage !== false
-  const showFooter = showBanner && settings.letterhead?.showFooterImage !== false
+  const showHeader = settings.letterhead?.showHeaderImage !== false
+  const showFooter = settings.letterhead?.showFooterImage !== false
   const showWatermark = settings.letterhead?.showWatermark !== false
   const wmOpacity = Math.min(0.5, Math.max(0.04, settings.letterhead?.watermarkOpacity ?? 0.1))
   const wmScale = Math.min(1.5, Math.max(0.4, settings.letterhead?.watermarkScale ?? 1))
@@ -2386,7 +2385,7 @@ function QuotationDocumentPreviewModal({
           <div>
             <h3 className="text-base font-semibold text-text-primary">Document Preview</h3>
             <p className="text-xs text-text-muted">
-              {useWhiteLetterhead ? "Valve Hydro Test Letterhead" : "UIC Official Navy Format"} · {quote.quoteNumber}
+              {useWhiteLetterhead ? "White Format" : "Blue Format"} · {quote.quoteNumber}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -2468,7 +2467,7 @@ function QuotationDocumentPreviewModal({
             {showWatermark && (
               <div className={`pointer-events-none absolute inset-0 flex ${wmPlacementClass} z-0`}>
                 <img
-                  src={customWatermark || "./assets/aistudio/letter_head_UIC_bec4c0c3.png"}
+                  src={customWatermark || "./assets/aistudio/uic_watermark_logo.jpg"}
                   alt=""
                   className="max-w-[260px] max-h-[160px] object-contain"
                   style={{ opacity: wmOpacity, transform: `scale(${wmScale})` }}
@@ -2484,18 +2483,16 @@ function QuotationDocumentPreviewModal({
                     <img src={customHeader} alt="Custom letterhead header" className="w-full max-h-24 object-contain" />
                   </div>
                 ) : !useWhiteLetterhead ? (
-                  <div className="bg-[#1D3B8B] text-white px-6 py-4 flex items-center justify-between gap-4">
-                    <div className="text-left">
-                      <p className="text-base font-bold tracking-wide">{(settings.company.name || "UNIVERSAL INSPECTION CO. LTD.").toUpperCase()}</p>
-                      <p className="text-xs text-slate-200 mt-0.5">CR No. {settings.company.vatNumber || "2055011643"} · {settings.company.website || "www.ui.com.sa"}</p>
-                    </div>
-                    <p className="text-sm font-bold text-right">الشركة العالمية لخدمات التفتيش المحدودة</p>
-                  </div>
+                  <img
+                    src="./assets/aistudio/blue_head_UIC.jpg"
+                    alt="UIC Blue Header"
+                    className="w-full object-contain"
+                  />
                 ) : (
                   <div className="px-5 pt-3">
                     <img
                       src="./assets/aistudio/letter_head_UIC_bec4c0c3.png"
-                      alt="UIC Letterhead"
+                      alt="UIC White Header"
                       className="w-full max-h-24 object-contain"
                     />
                   </div>
@@ -2694,10 +2691,11 @@ function QuotationDocumentPreviewModal({
                     <img src={customFooter} alt="Custom letterhead footer" className="w-full max-h-20 object-contain" />
                   </div>
                 ) : !useWhiteLetterhead ? (
-                  <div className="bg-[#1D3B8B] text-white px-6 py-2.5 flex items-center justify-between text-[11px]">
-                    <span>{settings.company.address || "P.O. Box No. 2072, Jubail 31951, K.S.A."}</span>
-                    <span>{settings.company.website || "www.ui.com.sa"}</span>
-                  </div>
+                  <img
+                    src="./assets/aistudio/blue_foot_UIC.jpg"
+                    alt="UIC Blue Footer"
+                    className="w-full object-contain"
+                  />
                 ) : (
                   <div className="px-5 pb-3">
                     <img

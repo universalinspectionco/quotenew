@@ -194,8 +194,25 @@ export function QuotesList() {
             const companyId = getOrCreateCompany(group.clientName || 'Imported Company')
             if (index === 0) setActiveCompany(companyId)
             const head = group.rows[0] || {}
+            const metaObj = (typeof head.__meta === 'object' && head.__meta !== null ? head.__meta : {}) as {
+              ref?: string
+              attnTo?: string
+              date?: string
+              location?: string
+              project?: string
+              clientCode?: string
+            }
             const merged = {
               ...head,
+              ...(group.quoteNumber && !head.quoteNumber && !head.quotationNumber && !head.quoteNo
+                ? { quoteNumber: group.quoteNumber }
+                : {}),
+              ...(metaObj.ref || group.quoteNumber ? { ref: metaObj.ref || group.quoteNumber } : {}),
+              ...(metaObj.attnTo && !head.attnTo ? { attnTo: metaObj.attnTo } : {}),
+              ...(metaObj.date && !head.date ? { date: metaObj.date } : {}),
+              ...(metaObj.location && !head.location ? { location: metaObj.location } : {}),
+              ...(metaObj.project && !head.project ? { project: metaObj.project } : {}),
+              ...(metaObj.clientCode && !head.clientCode ? { clientCode: metaObj.clientCode } : {}),
               client: group.clientName || 'Imported Company',
               items: group.rows,
             }

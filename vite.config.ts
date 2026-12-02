@@ -17,6 +17,9 @@ export default defineConfig({
     strictPort: true,
     allowedHosts: true,
   },
+  optimizeDeps: {
+    include: ['xlsx'],
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,
